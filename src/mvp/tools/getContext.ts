@@ -6,8 +6,8 @@ import { indexNotice } from '../factsLane.js';
 import { identityLine } from '../identity.js';
 import { contextItems } from '../readUsefulness.js';
 import { observeEnabled } from '../observations.js';
-import { applyAnswerCheck } from '../answerCheck.js';
 import { applyCitationLock, citationLockEnabled } from '../citationLock.js';
+import { applyCurrentValueLine, currentValueLineEnabled } from '../currentValueLine.js';
 import { ledgerNoteMatcher } from '../../retrieval/ledgerPresentation.js';
 import { workspaceIsEmpty, EMPTY_WORKSPACE_NOTE } from '../../memory/whatsNew.js';
 import { callOrigin, headerText, toolError } from './shared.js';
@@ -16,7 +16,7 @@ import { newExplainTrace, explainReply, explainAdvertised, noteStage, EXPLAIN_AR
 
 /** Registers get_context: the facts and saved memories that match a request. */
 export function registerGetContextTool(ctx: ToolContext): void {
-  const { db, config, engine, usefulness, jsonResult, evidence, answerChecker, readerOf, relevanceGuidance, relevanceKeepsMatch, pinnedRulesGuidance, budgetKeepsNewest, server } = ctx;
+  const { db, config, engine, usefulness, jsonResult, evidence, readerOf, relevanceGuidance, relevanceKeepsMatch, pinnedRulesGuidance, budgetKeepsNewest, server } = ctx;
   server.registerTool('get_context', {
     title: 'Get relevant user context',
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -48,12 +48,13 @@ export function registerGetContextTool(ctx: ToolContext): void {
         // Which Renor answered: inside max_tokens with the rest of the trailer.
         trailer: () => ({ ...indexNotice(db, semantic, config, args.scope), renor: identityLine(extra?.requestInfo?.headers) }),
       });
-      const answered = await applyAnswerCheck(body as unknown as Record<string, unknown>, args.query, answerChecker, (body as { maxTokens?: number }).maxTokens);
       // RENOR_ANSWER_CITATION_LOCK (off by default, issue #2075): only memories the reader can open stay. Unset leaves the reply byte for byte.
-      const checked = citationLockEnabled() ? applyCitationLock(answered, config.memoryDir, ledgerNoteMatcher(config)) : answered;
+      const checked = citationLockEnabled() ? applyCitationLock(body, config.memoryDir, ledgerNoteMatcher(config)) : body;
       usefulness.measure('get_context', () => contextItems(checked));
+      // RENOR_CURRENT_VALUE_LINE (off by default, lever current-value-answer-line): one `currentValue` line first. Unset leaves the reply byte for byte.
+      const lined = currentValueLineEnabled() ? applyCurrentValueLine(checked) : checked;
       const hasObservations = observeEnabled() && Array.isArray(checked.memories) && checked.memories.some(memory => memory?.source === 'observation');
-      const withNotice = workspaceIsEmpty(db) && !hasObservations ? { ...checked, notice: [checked.notice, EMPTY_WORKSPACE_NOTE].filter(Boolean).join(' ') } : checked;
+      const withNotice = workspaceIsEmpty(db) && !hasObservations ? { ...lined, notice: [checked.notice, EMPTY_WORKSPACE_NOTE].filter(Boolean).join(' ') } : lined;
       if (!explain) return jsonResult(withNotice);
       noteStage(explain, 'reply', Array.isArray(checked.memories) ? checked.memories.length : 0);
       return jsonResult({ ...withNotice, explain: explainReply(explain) });

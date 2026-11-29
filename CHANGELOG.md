@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 1.5.2 - 2026-11-26
+
 ### Added
 
 - Eight opt-in research levers, all off by default, with the unset behaviour byte-identical. Retrieval: `RENOR_RETRIEVE_TYPE_ROUTER` (#2153), `RENOR_RETRIEVE_ENTITY_SIGNAL` (#2144). `get_context`: `RENOR_ANSWER_CITATION_LOCK` keeps only citable memories (#2138). Capture: `RENOR_CAPTURE_LOW_VALUE_FILTER` (#2126), `RENOR_CAPTURE_BACKGROUND_REFLECT` (#2084), `RENOR_CAPTURE_EVOLVE_NEIGHBORS` (#2147), `RENOR_CAPTURE_NOTE_LINKS` (#2149), `RENOR_OBSERVATION_NOTES` (#2152). Each is described in the environment variables reference.
@@ -15,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `get_context` and `search_text` reads no longer re-run schema setup and secret scans on every call (#2139).
+
+### Fixed
+
+- `remember` now saves a new memory when `replaces` names an id that does not exist (#2315).
+- CLI backup and search messages are clearer, missing vault folders are rejected, and secret detection no longer mistakes Git object names or number lists for secrets (#1940, #2169, #2170, #2206).
 
 ## 1.5.1 - 2026-11-19
 
@@ -44,7 +51,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `get_context` can say in a few words why each lean memory matched (`why`); off by default, `RENOR_CONTEXT_LEAN_WHY=1` turns it on (#1942).
-- `get_context` can list a saved decision before other memories; off by default, `RENOR_CONTEXT_DECISION_FIRST=1` turns it on (#2033).
 - `search_text` can take a second look with the best hits' words; off by default, `RENOR_RECALL_AGENTIC_GREP=1` turns it on (#2081).
 - Self-hosted observe: `renor capture observe on --local` keeps observation records on your computer (#2041).
 
@@ -149,7 +155,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `RENOR_RECALL_FILE_TREE` shows a folder tree in `memory_map` (off by default) (#1375).
 - `RENOR_FACT_VALIDITY_WINDOWS` records validity windows on structured rows (off by default) (#1373).
-- `RENOR_RETRIEVE_AGGREGATE_K` widens the top-k for aggregate questions (off by default) (#1370).
 
 ## 1.4.2 - 2026-11-05
 

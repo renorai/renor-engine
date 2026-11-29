@@ -8,7 +8,7 @@ import { inReadSnapshot } from '../db/readCache';
 import { listStatement, paddedList, prepareOnce } from '../db/statements';
 import { VectorIndex } from '../embeddings/vectorIndex';
 import { byScoreThenPlace, semanticSearch, type ChunkFilter, type ChunkScope, type RetrievalProbe } from './semantic';
-import { lookupEntity } from './entityLookup'; import { ENTITY_SIGNAL_BOOST, entitySignalEnabled, entitySignalNotes } from './entitySignal.js'; import { TYPE_ROUTER_BOOST, noteMemoryType, routeQueryType, typeRouterEnabled } from './typeRouter.js';
+import { lookupEntity } from './entityLookup'; import { ENTITY_SIGNAL_BOOST, entitySignalEnabled, entitySignalNotes } from './entitySignal.js'; import { TYPE_ROUTER_BOOST, noteMemoryType, routeQueryType, typeRouterEnabled } from './typeRouter.js'; import { DERIVED_FIRST_BOOST, derivedFirstEnabled, isDerivedNote } from './derivedFirst.js';
 import { factsFirstHits } from './factsFirst';
 import { isConversationShaped } from './conversationShape';
 import { CALIBRATED_BARS, embeddingModelKey } from '../mvp/contextRelevance';
@@ -844,22 +844,12 @@ interface RetrieveOptions {
   noteCapWhenUnset?: number;
 }
 
-/**
- * RENOR_RETRIEVE_AGGREGATE_K (default off, a research lever): a positive whole number widens every read to at least that many
- * matches; the session-diversity cap still merges the window per session. Unset, empty, 0 or not a number: the ask is unchanged.
- */
-export function aggregateTopK(topK: number, env: NodeJS.ProcessEnv = process.env): number {
-  const k = Number((env.RENOR_RETRIEVE_AGGREGATE_K ?? '').trim());
-  return Number.isInteger(k) && k > 0 && k > topK ? k : topK;
-}
-
 export async function retrieveContext(
   db: Database.Database, vectorIndex: VectorIndex | undefined, provider: ProviderLike | undefined,
   query: string, topK = 20, priorityPaths: string[] = [],
   clock: { nowMs?: number } = {},
   opts: RetrieveOptions = {},
 ): Promise<RetrievalResult> {
-  topK = aggregateTopK(topK);
   contentfulHeld.clear(); // what another read worked out is not this read's
   const factHits = factsFirstHits(db, query, Math.min(3, topK), opts.scope?.shows);
   const queryProbe: RetrievalProbe = opts.probe ?? {}; // the query vector, for the expansion's ranking
@@ -923,6 +913,8 @@ function rankWindow(read: {
   const signalNotes = entitySignalEnabled() ? entitySignalNotes(db, query) : null;
   // RENOR_RETRIEVE_TYPE_ROUTER (default off): notes of the record kind the question needs rank higher (typeRouter.ts).
   const routedType = typeRouterEnabled() ? routeQueryType(query) : null;
+  // RENOR_DERIVED_FIRST (default off): hits from distilled notes rank above raw session records (derivedFirst.ts).
+  const derivedFirst = derivedFirstEnabled();
 
   // Prepared once per call, not once per hit: each of these runs for every semantic hit (dozens per call).
   const noteRowStmt = onceStatement(db, 'SELECT modified_at, frontmatter_json FROM notes WHERE path = ?');
@@ -956,6 +948,7 @@ function rankWindow(read: {
     // Time-decay recency: +0.1 for today, linearly decaying to 0 over 30 days.
     const row = noteRow(h.notePath);
     if (routedType && noteMemoryType(row?.frontmatter_json) === routedType) { score += TYPE_ROUTER_BOOST; reason += '+type-route'; }
+    if (derivedFirst && isDerivedNote(h.text, row?.frontmatter_json)) { score += DERIVED_FIRST_BOOST; reason += '+derived-first'; }
     const session_date = resolveSessionDate(row?.frontmatter_json, row?.modified_at);
     if (row) {
       const daysSince = ((clock.nowMs ?? Date.now()) - new Date(row.modified_at).getTime()) / 86400000;

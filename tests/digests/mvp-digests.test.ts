@@ -20,7 +20,7 @@ const ENV_KEYS = [
   'MVP_MEMORY_DIR', 'MVP_AUTH_STATE_PATH', 'MVP_BASE_URL', 'MVP_OWNER_EMAIL', 'MVP_OWNER_PASSWORD', 'MVP_PORT',
   'MVP_ALLOWED_CALLBACK_URIS', 'MVP_EMBEDDING_PROVIDER', 'EMBEDDING_PROVIDER', 'MVP_DB_PATH', 'RENOR_DIGESTS',
   'RENOR_DIGEST_BASE_URL', 'RENOR_DIGEST_API_KEY', 'RENOR_DIGEST_MODEL', 'RENOR_DIGEST_CACHE', 'RENOR_DIGEST_RETRIES',
-  'RENOR_SEARCH_EVIDENCE', 'RENOR_EVIDENCE_API_KEY', 'RENOR_EVIDENCE_BASE_URL',
+  'RENOR_TOPIC_SUMMARY_LINKS', 'RENOR_SEARCH_EVIDENCE', 'RENOR_EVIDENCE_API_KEY', 'RENOR_EVIDENCE_BASE_URL',
 ];
 const saved = Object.fromEntries(ENV_KEYS.map(key => [key, process.env[key]]));
 const tmpDirs: string[] = [];
@@ -144,6 +144,32 @@ describe.skipIf(HTTP_SERVER_UNSUPPORTED)('write-time digests through the MCP ser
       expect(stub.calls).toHaveLength(calls);
       expect(found.ok).toBe(true);
       expect(found.hits[0]).toMatchObject({ reason: 'digest' });
+    } finally {
+      await stub.close();
+    }
+  });
+
+  it.each([[undefined], ['1']])('RENOR_TOPIC_SUMMARY_LINKS=%s: the MCP search digest hit names its source notes only when on', async flag => {
+    const stub = await startDigestStub();
+    try {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mvp-digests-cache-'));
+      tmpDirs.push(root);
+      const { app, call } = await boot({
+        RENOR_DIGESTS: 'on', RENOR_DIGEST_BASE_URL: stub.baseUrl, RENOR_DIGEST_API_KEY: 'stub-key', RENOR_DIGEST_MODEL: 'stub-digest',
+        RENOR_DIGEST_RETRIES: '0', RENOR_DIGEST_CACHE: path.join(root, 'digest-cache.db'),
+        ...(flag ? { RENOR_TOPIC_SUMMARY_LINKS: flag } : {}),
+      });
+      await call('remember_note', { text: 'I bought a red bicycle yesterday.' });
+      await app.digests!.worker.sweepNow();
+      const found = await call('search_memory', { query: 'red bicycle' });
+      expect(found.hits[0]).toMatchObject({ reason: 'digest' });
+      if (flag) {
+        expect(found.hits[0].text).toContain('\nSources (open with read_memory): ');
+        // The named path is the id the client sends back, not a stored absolute path.
+        expect(found.hits[0].text).not.toContain(os.tmpdir());
+      } else {
+        expect(found.hits[0].text).not.toContain('Sources (open with read_memory)');
+      }
     } finally {
       await stub.close();
     }

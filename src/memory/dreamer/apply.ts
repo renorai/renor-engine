@@ -12,9 +12,7 @@ import { oneLine, type JudgedFact, type PairVerdict } from './adjudicate';
  *
  *   - The value goes into the older fact's own subject, predicate and scope, so a read of that name, in that scope,
  *     now says what the newer fact says. It is never written into the newer fact's name.
- *   - A value may replace one in its own scope, or one in a project scope when it was saved in `global` (an agent that
- *     forgot the project). It is never copied from one project scope into another, and never from a project scope into
- *     `global`: scope is the owner's isolation boundary.
+ *   - A value may replace one only in its own scope. Scope is the owner's isolation boundary.
  *   - The event is written by source `renor-dreamer`. Its statement says why, and names the ledger events it relied on.
  *   - A group about a collection predicate is never superseded here (collection.ts): it is skipped and flagged `both-may-hold`.
  *   - It is written only if the older fact is still the current one (`expectCurrentEvent`): an agent that corrected it
@@ -26,7 +24,7 @@ export const DREAMER_SOURCE = 'renor-dreamer';
 
 /** Whether a value saved in scope `from` may replace the value of a fact in scope `into`. */
 export function scopeMayReplace(from: string, into: string): boolean {
-  return from === into || from === 'global';
+  return from === into;
 }
 
 export interface PlannedWrite {
@@ -131,6 +129,10 @@ export async function applyWrites(
 ): Promise<AppliedWrite[]> {
   const out: AppliedWrite[] = [];
   for (const write of writes) {
+    if (!scopeMayReplace(write.newer.scope, write.older.scope)) {
+      out.push({ write, refused: `a value saved in ${write.newer.scope} may not replace one in ${write.older.scope}` });
+      continue;
+    }
     try {
       const receipt = await remember(target.db, target.vaultPath, target.ledgerRelPath, {
         subject: write.older.subject,

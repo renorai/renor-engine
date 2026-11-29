@@ -799,7 +799,7 @@ describe('refusal spans and the 3-4-4 mobile layout (review of #1940, head 50dab
   });
 
   it('a key wrapped over a line break is reported over the whole key in the submitted text', () => {
-    const key = 'sk-proj-Fk3vQ9Lm2Xz8Wp4Rt6Yh1Nb';
+    const key = 'sk-proj-' + 'Fk3vQ9Lm2Xz8Wp4Rt6Yh1Nb';
     const text = `note ${key.slice(0, 14)}\n${key.slice(14)} end`;
     const found = scanSecrets(text);
     expect(found?.rule).toBe('api-key');

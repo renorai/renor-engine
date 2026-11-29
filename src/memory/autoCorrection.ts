@@ -59,7 +59,7 @@ function stem(word: string): string {
 
 const ARTICLES = new Set(['the', 'a', 'an']);
 
-function subjectWords(subject: string): string[] {
+export function subjectWords(subject: string): string[] {
   return fold(subject)
     .replace(/['’]s\b/g, '')
     .split(/[^\p{L}\p{N}]+/u)
@@ -67,7 +67,7 @@ function subjectWords(subject: string): string[] {
     .map(stem);
 }
 
-function predicateKey(predicate: string): string {
+export function predicateKey(predicate: string): string {
   const key = fold(predicate).split(/[^\p{L}\p{N}]+/u).filter(Boolean).map(stem).join('');
   for (const group of SYNONYMS) if (group.includes(key)) return group[0];
   return key;

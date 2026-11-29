@@ -5,7 +5,6 @@
 import { toolOutputSchemasEnabled, toolCarriesStructured } from '../outputSchemas.js';
 import { ConnectionAnnouncer, type ConnectionStatus } from '../connectionStatus.js';
 import { resolveEngineEvidence, type Engine, type EngineDigests } from '../engine.js';
-import { answerCheckerFor } from '../answerCheck.js';
 import { cleanSource } from '../../memory/sourceName.js';
 import { contextRelevanceArmed, CONTEXT_RELEVANCE_GUIDANCE, CONTEXT_RELEVANCE_KEEPS_MATCH, CONTEXT_BUDGET_KEEPS_NEWEST } from '../contextRelevance.js';
 import { pinnedRulesEnabled } from '../pinnedRules.js';
@@ -72,9 +71,6 @@ export function createToolContext(db: Database.Database, config: MvpConfig, engi
   // The platform's own calls (the dashboard) are not anyone's usage.
   const usage = dashboard ? null : workspaceUsage(db, config, engine);
   const evidence = resolveEngineEvidence(config, process.env, idle);
-  // RENOR_ANSWER_CHECK (default off): null unless armed and the evidence pass has a key; then a relevant verdict a model
-  // reads as unanswered turns false. One per app, so every session shares its answers.
-  const answerChecker = answerCheckerFor(config, process.env);
   // The reading agent's name as a save records it (remember's cleanSource and default), so its own facts carry no source.
   const readerOf = (extra: CallExtra | undefined): string => cleanSource(sourceOf(undefined, extra, config) ?? '') || 'agent';
   // Only told to agents while get_context can actually return the signal.
@@ -312,7 +308,6 @@ export function createToolContext(db: Database.Database, config: MvpConfig, engi
     withSchemas,
     jsonResult,
     evidence,
-    answerChecker,
     readerOf,
     relevanceGuidance,
     relevanceKeepsMatch,

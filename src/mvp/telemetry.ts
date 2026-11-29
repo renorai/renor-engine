@@ -35,6 +35,11 @@ export type TelemetryEvent =
        */
       phases?: PhaseReport;
     }
+  // Journal counters, one line per occurrence: a capture write (extraction/captureTurns.ts) and an auto-recall hook hit
+  // (the hook's own `initialize`). The event name is the whole payload; the tenant is the line's `instance`. For the local
+  // journal only: the remote sinks never receive them.
+  | { event: 'capture' }
+  | { event: 'recall_hook' }
   | {
       event: 'auth';
       kind: (typeof AUTH_KINDS)[number];
@@ -126,6 +131,14 @@ export function isRecallTool(tool: string): boolean {
   return (RECALL_TOOLS as readonly string[]).includes(tool);
 }
 
+/** True when an `initialize` request comes from the auto-recall hook (autoRecall.ts's `clientInfo.name`). Reads the body; keeps nothing from it. */
+export function isRecallHookInitialize(body: unknown): boolean {
+  const params = typeof body === 'object' && body !== null ? (body as { params?: unknown }).params : undefined;
+  const clientInfo = typeof params === 'object' && params !== null ? (params as { clientInfo?: unknown }).clientInfo : undefined;
+  const name = typeof clientInfo === 'object' && clientInfo !== null ? (clientInfo as { name?: unknown }).name : undefined;
+  return name === 'renor-auto-recall';
+}
+
 /**
  * The `clientInfo.name` the platform's own MCP calls present: the gateway's dashboard import (engine/apps/gateway/src/dashboard-import.ts)
  * and the dashboard's memory inventory (supabase/functions/memory-inventory/renor-tenant.ts). A session that presents one is the
@@ -142,6 +155,7 @@ export function isPlatformInitialize(body: unknown): boolean {
   return typeof name === 'string' && PLATFORM_CLIENT_NAMES.has(name);
 }
 
+const COUNTER_FIELDS = ['event'];
 const READ_FIELDS = ['event', 'tool', 'read', 'relevant', 'judged', 'items', 'ids'];
 const READ_USED_FIELDS = ['event', 'tool', 'read', 'via', 'after_s'];
 const FIRST_CALL_FIELDS = ['event', 'tool', 'recall', 'session'];
@@ -241,6 +255,10 @@ function cleanEvent(payload: TelemetryEvent): TelemetryEvent | null {
         ...(phases ? { phases } : {}),
       };
     }
+    case 'capture':
+      return hasOnlyFields(fields, COUNTER_FIELDS) ? { event: 'capture' } : null;
+    case 'recall_hook':
+      return hasOnlyFields(fields, COUNTER_FIELDS) ? { event: 'recall_hook' } : null;
     case 'auth': {
       const kind = oneOf(fields.kind, AUTH_KINDS);
       return kind ? { event: 'auth', kind } : null;
@@ -565,6 +583,7 @@ export function emitTelemetry(payload: TelemetryEvent): void {
       ...event,
     };
     console.log(JSON.stringify(line));
+    if (line.event === 'capture' || line.event === 'recall_hook') return;
     dispatchRemote(forRemote(line));
   } catch {
     // Telemetry must never break the product.

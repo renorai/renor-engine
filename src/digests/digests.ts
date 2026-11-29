@@ -19,6 +19,7 @@ import type { EmbeddingProvider } from '../embeddings/types';
 import { listRouterNotes, billedOutputTokens } from '../router/sessionRouter';
 import { resolveSessionDate, sessionDateMs, type RetrievalHit } from '../retrieval/orchestrator';
 import { DigestCache, type DigestItem } from './digestCache';
+import { topicSummaryLinksEnabled, topicSummarySourcesLine, uniqueSources } from './topicSummaryLinks';
 
 /**
  * Write-time digests (RENOR_DIGESTS, default OFF): one model call when a note is indexed writes a query-independent
@@ -636,12 +637,12 @@ export async function digestTable(args: {
 }
 
 /** The digest as one hit, rendered like the evidence table (the same rows the reader sees from the evidence pass). */
-export function digestItemsToHit(items: EvidenceItem[]): RetrievalHit {
+export function digestItemsToHit(items: EvidenceItem[], sources: string[] = []): RetrievalHit {
   return {
     notePath: DIGEST_HIT_PATH,
     chunkId: -1,
     headingPath: 'Digest',
-    text: renderEvidenceTable(items),
+    text: renderEvidenceTable(items) + topicSummarySourcesLine(sources),
     score: 1,
     reason: 'digest',
   };
@@ -662,7 +663,9 @@ export async function attachDigest(args: {
     if (items.length === 0) return { hits: args.hits, report };
     let at = 0;
     while (at < args.hits.length && args.hits[at].notePath.startsWith('_renor/')) at++;
-    return { hits: [...args.hits.slice(0, at), digestItemsToHit(items), ...args.hits.slice(at)], report };
+    // RENOR_TOPIC_SUMMARY_LINKS (off by default): the rows' source notes are named so the reader can open the raw record.
+    const sources = topicSummaryLinksEnabled() ? uniqueSources(report.items) : [];
+    return { hits: [...args.hits.slice(0, at), digestItemsToHit(items, sources), ...args.hits.slice(at)], report };
   } catch (err) {
     // Optional augmentation: a fault here must never take down the base search, and it is said, not left silent.
     return {

@@ -14,10 +14,14 @@ import { secondLook, settleAfterSecondLook, type ReviewMode, type SecondLook } f
 /**
  * The wording a judgment was made under. Bump it when the prompt or the reply contract changes: a judgment made under another
  * version is not reused (dreamer.ts keys the groups it has judged by it) and the version is written into every supersede's
- * provenance. v3 is the wording that was measured: 60 of 60 true updates labelled and 0 false supersedes among 60 negatives
- * on each of two 120-cluster synthetic sets (the wording before it labelled 42 of 60).
+ * provenance. v4 added the completed-move clarification and v5 aligns cross-scope judgments with the write boundary (global
+ * and project facts coexist). v5 was measured by an exact-head replay (engine/docs/evals/results/improve-20261125/
+ * dreamer-v5-replay/README.md): 0 wrong, 0 false and 0 duplicate writes across all four runs. Correct updates written,
+ * Groq / Haiku: 22/30 and 30/30 on the 60 workspaces, 29/60 and 30/60 on the historical 120 set. That recall is below v3's
+ * 60 of 60 labels, which used a different model and simulated save timing; v5 deliberately no longer writes the scope-lacking
+ * cases (test-scope-update-01..20, the even test-rotation cases).
  */
-export const PROMPT_VERSION = 'dreamer-v3';
+export const PROMPT_VERSION = 'dreamer-v5';
 
 export type Verdict = 'updates' | 'same' | 'coexist' | 'uncertain';
 const VERDICTS: readonly Verdict[] = ['updates', 'same', 'coexist', 'uncertain'];
@@ -93,8 +97,9 @@ export const SYSTEM_PROMPT = [
   '',
   'Rules:',
   '- Judge only from what is shown. Never invent a value and never compute one.',
+  '- A completed move or completed change is an update, not a second fact: when the person says something has moved, finished or changed, the stored fact must take the new state rather than leave parallel or contradictory old and new facts.',
   '- Most things have one current value: where a service deploys, which database or tool it uses, who owns or is on call, a limit, a version, a time, a setting. People rarely announce that such a value changed; they just say the new one later. So when two facts are about the same thing (the same subject, or the same subject with a generic word added or dropped, such as "Teal" and "Teal backend"), have the same predicate and a compatible scope, and the newer one gives a different value, answer "updates". The newer fact does not have to say that anything changed or was replaced; stating the new value is enough. A return to an earlier value is also "updates".',
-  '- A compatible scope is the same scope, or an older fact in a project scope and a newer fact with no project scope (scope global) that names the same thing: the newer one is the same project\'s fact saved without its scope. A newer fact in a project scope next to an older global one is a project exception, not a replacement: "coexist".',
+  '- A compatible scope is the same scope. A global fact and a project-scoped fact are different contexts, regardless of which is newer: "coexist".',
   '- Different project scopes are different things, even when the name and the predicate match, unless the words say they are one thing: "coexist".',
   '- Some predicates hold a collection, not one value: what a thing supports, integrates with or runs on; which languages, skills or certifications a person or team has; who is on its team. A newer fact with a different value for such a predicate adds a member and replaces nothing: "coexist". Only a predicate that has one current value (where it deploys, which database or tool it uses, who is on call or owns it, a limit, a version, a time) is replaced by a different value.',
   '- Answer "coexist" instead of "updates" only when something shown says both hold: a time limit or a stand-in ("this week", "for now", "until", "while", "during", "for the next few days", "this sprint", "covering for", "trying"); another person, project, device, environment or region; an addition ("also", "as well", "in addition", "too") or a list or range of values; or a schedule that alternates on purpose ("rotates", "takes turns", "every other week").',

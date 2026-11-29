@@ -115,8 +115,7 @@ export function evidenceCachePath(config: { dbPath: string }, env: NodeJS.Proces
  * The evidence pass's model and transport. A workspace that opted in (RENOR_EVIDENCE_OPTIN, see optin.ts) reaches Ollama
  * Cloud with the key file's key alone, on gemma4:31b, and spends its daily allowance per HTTP attempt; otherwise the
  * configured endpoint and keys (resolveEvidenceProvider) with RENOR_EVIDENCE_MODEL. No chat when no key is configured.
- * `transport` bounds each call; unset, the transport's own defaults. Another reader of notes at query time (the answer
- * check, mvp/answerCheck.ts) builds its chat here, so it sends them only where the evidence pass would.
+ * `transport` bounds each call; unset, the transport's own defaults.
  */
 export function resolveEvidenceChat(
   config: { dbPath: string },

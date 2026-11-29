@@ -7,7 +7,6 @@ import { defaultSearchTopK } from '../../retrieval/orchestrator.js';
 import { searchHitFloor, applyHitFloor, searchHitFloorKeep, markWeakMatch } from '../hitFloor.js';
 import type { RetrievalProbe } from '../../retrieval/semantic.js';
 import { engineSearchMemory, engineSearchText } from '../engine.js';
-import { applyAnswerCheck } from '../answerCheck.js';
 import { observeEnabled } from '../observations.js';
 import { searchMemoryKeywordFallbackEnabled } from '../contextProfile.js';
 import { markAuthority, markFactHits } from '../factMarkers.js';
@@ -20,12 +19,13 @@ import { labelMemoryText } from '../hiddenSpans.js';
 import { searchItems } from '../readUsefulness.js';
 import { EVENTS_HITS, DIGEST_HITS, SPAN_HITS, EVIDENCE_WAIT_STATES, EVIDENCE_DAILY_CAP_STATE, markStoredHit, SearchHit, shortScore, toolError, searchResult, callOrigin } from './shared.js';
 import { layeredScopeEnabled, layeredView, layerItems } from '../layeredScope.js';
+import { parseDateRange, filterByDateRange } from '../dateRange.js';
 import type { ToolContext } from './setup.js';
 import { newExplainTrace, explainReply, explainAdvertised, noteDrop, noteStage, EXPLAIN_ARG_DESCRIPTION } from '../../retrieval/explain.js';
 
 /** Registers search_memory. */
 export function registerSearchMemoryTool(ctx: ToolContext): void {
-  const { db, config, engine, digests, usefulness, withSchemas, evidence, answerChecker, readerOf, relevanceGuidance, server, mapContext } = ctx;
+  const { db, config, engine, digests, usefulness, withSchemas, evidence, readerOf, relevanceGuidance, server, mapContext } = ctx;
   server.registerTool('search_memory', {
     title: 'Search memory by meaning (where enabled)',
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -34,18 +34,23 @@ export function registerSearchMemoryTool(ctx: ToolContext): void {
       query: z.string().min(1).max(500).describe('Natural language query'),
       top_k: z.number().int().min(1).max(50).optional().describe('Max matches (default 50), not counting the short statements the session expansion adds to them'),
       scope: z.string().optional().describe('Memory scope: "global" (default) or scope:<slug> / project:<slug>'),
+      since: z.string().max(40).optional().describe('Only hits dated on or after this ISO date or date-time'),
+      until: z.string().max(40).optional().describe('Only hits dated on or before this ISO date or date-time'),
       include_history: z.boolean().optional().describe('Also return superseded (corrected) memory events, labelled as historical. Default false: only current memory.'),
       ...(explainAdvertised(ctx.profile, ctx.toolProfile) ? { explain: z.boolean().optional().describe(EXPLAIN_ARG_DESCRIPTION) } : {}),
     },
   }, async (args, extra) => {
     try {
       const topK = args.top_k ?? defaultSearchTopK();
+      const range = parseDateRange(args.since, args.until);
       const floor = searchHitFloor(engine.modelKey);
       const probe: RetrievalProbe = {};
       const explain = newExplainTrace((args as { explain?: boolean }).explain);
       if (explain) probe.explain = explain;
       const laidOut = readerLayoutEnabledFor(args.query);
-      const semantic = await engineSearchMemory(db, engine, config.memoryDir, args.query, topK, args.scope, evidence, args.include_history === true, config.ledgerRelPath, probe, digests, undefined, floor > 0, laidOut);
+      const semantic = await engineSearchMemory(db, engine, config.memoryDir, args.query, range ? 50 : topK, args.scope, evidence, args.include_history === true, config.ledgerRelPath, probe, digests, undefined, floor > 0, laidOut);
+      // A range is applied to the widest page, then cut to top_k, so the filter does not shrink the answer below what the range holds.
+      if (range && semantic.ok) semantic.hits = filterByDateRange(semantic.hits as Array<{ session_date?: string }>, range).slice(0, topK) as typeof semantic.hits;
       const observations = !semantic.ok && observeEnabled()
         ? semantic.hits.filter(hit => hit && typeof hit === 'object' && 'source' in hit && hit.source === 'observation') : [];
       if (observations.length > 0) {
@@ -77,7 +82,9 @@ export function registerSearchMemoryTool(ctx: ToolContext): void {
         const verdict = searchRelevance(db, engine, config.memoryDir, {
           query: args.query, scope: args.scope, includeHistory: args.include_history === true, ledgerRelPath: config.ledgerRelPath,
         }, probe, body.hits as Array<{ notePath: string; headingPath?: string; text: string }>, topK);
-        const hits = withFactHits(db, config, body.hits as SearchHit[], { query: args.query, scope: args.scope, match: 'any', limit: topK, dated: true, reader: readerOf(extra) }, verdict.listFact ? [verdict.listFact] : []);
+        const withFacts = withFactHits(db, config, body.hits as SearchHit[], { query: args.query, scope: args.scope, match: 'any', limit: topK, dated: true, reader: readerOf(extra) }, verdict.listFact ? [verdict.listFact] : []);
+        // The facts lane adds saved facts after the range cut: apply the same range to the whole page, kept within top_k.
+        const hits = range ? (filterByDateRange(withFacts as Array<{ session_date?: string }>, range).slice(0, topK) as typeof withFacts) : withFacts;
         markRetrieved(); // the matches and the facts are in hand: what follows builds the reply
         // Filter the completed page without backfilling. If the operator raises the floor above the relevance
         // bar and removes the closest chunk, withhold its verdict: the unchanged tool guidance promises the match.
@@ -118,7 +125,6 @@ export function registerSearchMemoryTool(ctx: ToolContext): void {
           ...(shownVerdict.relevance ? { relevance: shownVerdict.relevance } : {}),
           ...(floored ? { floor: { similarity: floor, withheld: floored.withheld } } : {}),
         };
-        result = await applyAnswerCheck(result, args.query, answerChecker);
         if (explain) result = { ...result, explain: explainReply(explain) };
         // What the read served is the page the caller is shown, floor included: a hit the floor left out was not served, and
         // a page it left empty served nothing, whatever the verdict judged over every hit.

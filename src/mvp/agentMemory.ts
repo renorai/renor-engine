@@ -14,7 +14,6 @@ import { contextDistinctEnabled, distinctMemories } from './contextDistinct';
 import { nameAwareRecallEnabled, nameAwareMemories, NOTHING_SAVED_NEXT } from './contextNameAware';
 import { contextNewerFirstEnabled, newerFirstMemories } from './contextNewerFirst';
 import { contextScopeFirstEnabled, projectSlugOf, scopeFirstMemories } from './contextScopeFirst';
-import { contextDecisionFirstEnabled, decisionFirstMemories } from './contextDecisionFirst';
 import { adaptiveDepthRules, shortPageDrops } from './contextAdaptiveDepth';
 import { claimsReservedEntrySource, eventMarker, factAuthorsByEvent, factScopesByEvent } from './factMarkers';
 import { authorMarker } from '../memory/sourceName';
@@ -149,8 +148,6 @@ export interface AgentContextMemory {
   origin?: 'import';
   /** `true` on a memory a newer, near-identical memory on the same page follows from (RENOR_CONTEXT_NEWER_FIRST, off by default). */
   earlier?: true;
-  /** RENOR_CONTEXT_DECISION_FIRST: a saved decision that answers the question, listed first. Absent when the flag is off. */
-  decision?: true;
 }
 
 export { FTS_STOP_WORDS } from '../retrieval/keyword';
@@ -1798,11 +1795,9 @@ export async function buildAgentContext(
   const newerOrdered = newerFirst ? newerFirstMemories(distinct) : distinct;
   // RENOR_CONTEXT_SCOPE_FIRST (on by default; 0 restores the old order): this project's memories first, another project's tagged and last.
   const scopeProject = projectSlugOf(options.scope ?? options.connectionScope);
-  const scoped = contextScopeFirstEnabled(options.env)
+  const merged = contextScopeFirstEnabled(options.env)
     ? scopeFirstMemories(newerOrdered, scopeProject, ledgerSavedScope(db, newerOrdered, isLedger, scopeProject))
     : newerOrdered;
-  // RENOR_CONTEXT_DECISION_FIRST (off by default): a saved decision that answers the question leads, tagged `decision`.
-  const merged = query && contextDecisionFirstEnabled(options.env) ? decisionFirstMemories(scoped, query) : scoped;
   // A correction takes the best score of the memories it corrects and is cut to a share of the budget (`bindCorrections`), and
   // the reply keeps them in pairs: a replaced memory is never listed without its correction, nor before it, whatever the
   // budget cut and however the layout sorts (`pinToCorrections`, and `pinned` below). Awaited only when the workspace has a
@@ -1889,7 +1884,7 @@ export async function buildAgentContext(
     const plain = normalizeMemory({ ...memory, notePath: '', headingPath: '' }, memory.reason)!;
     const saved = ledgerEventIds(memory).filter(id => eventAuthors.has(id)).map(id => authorityOfSource(eventAuthors.get(id)));
     // The layered label (another project's memory) is the memory's own field: kept when the ledger's paths are taken off.
-    const label = { ...(memory.otherProject ? { otherProject: memory.otherProject, savedIn: memory.savedIn } : {}), ...(memory.decision ? { decision: memory.decision } : {}) };
+    const label = memory.otherProject ? { otherProject: memory.otherProject, savedIn: memory.savedIn } : {};
     return labelMemoryText({ ...plain, ...eventMarker(ledgerEventIds(memory), eventAuthors, options.reader), ...authorityField(lowestAuthority(saved), options.env), ...label });
   }
   // The dated outline (RENOR_DATED_OUTLINE, off by default): the pool is read here, the block is built last (below), from
@@ -2295,9 +2290,8 @@ export async function buildAgentContext(
   }
   // The layout above may have sorted a newer note after the older one it overlaps: the same rule, once more on the final list.
   if (newerFirst) reply.memories = newerFirstMemories(reply.memories as AgentContextMemory[]);
-  // The same two rules once more on the final list: the layout above sorts by score or date.
+  // Apply scope ordering again on the final list: the layout above sorts by score or date.
   if (contextScopeFirstEnabled(options.env)) reply.memories = scopeFirstMemories(reply.memories as AgentContextMemory[], projectSlugOf(options.scope ?? options.connectionScope));
-  if (query && contextDecisionFirstEnabled(options.env)) reply.memories = decisionFirstMemories(reply.memories as AgentContextMemory[], query);
   if (correctionOf.size > 0) pinToCorrections(reply, correctionOf);
   reply.memories = compactObservedMemories(observationsAfterTiedMemories(reply.memories as AgentContextMemory[]));
   // Last, once the order and the pairs are settled on the full items, which say how they were found.

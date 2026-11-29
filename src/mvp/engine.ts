@@ -51,6 +51,7 @@ import type { EvidenceExtractor } from '../evidence/secondPass';
 import { embeddingModelKey } from './contextRelevance';
 import { EvalHashEmbeddingProvider } from '../eval/hashEmbedding';
 import { sanitizeErrorMessage } from './sanitize';
+import { topicSummaryLinksEnabled, uniqueSources } from '../digests/topicSummaryLinks';
 import { digestItemsToHit, digestTable, leadingSummaryHits, resolveDigestOptions, type DigestOptions } from '../digests/digests';
 import { DigestWorker } from '../digests/worker';
 import { createLogger } from './log';
@@ -666,7 +667,7 @@ export async function engineSearchMemory(
       });
       if (table.items.length > 0) {
         const lead = leadingSummaryHits(led);
-        led = [...led.slice(0, lead), digestItemsToHit(table.items), ...led.slice(lead)];
+        led = [...led.slice(0, lead), digestItemsToHit(table.items, topicSummaryLinksEnabled() ? uniqueSources(table.report.items).map(p => clientPath(memoryDir, p)) : []), ...led.slice(lead)];
       }
     } catch (err) {
       // Optional augmentation: a fault here never fails the search.

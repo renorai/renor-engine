@@ -3,6 +3,7 @@ import { DIRECTORY_HIDDEN_TOOLS, DIRECTORY_DESCRIPTIONS } from '../directorySurf
 import { checkProfileTools, LINE_TOOLS, renderLines, singleSaveEnabled, UNLISTED_SAVE_TOOLS } from '../contextProfile.js';
 import { mapInvalidParams } from '../../mcp/requestErrors.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { fillBatchStatement } from '../rememberBatch.js';
 import { tolerateRememberArgs, wantsStatementHint, REMEMBER_STATEMENT_HINT } from '../rememberArgNames.js';
 import { renderToon } from '../toonResponse.js';
 import { refusalResult, CallExtra, isDashboardCall, isDirectoryCall, OWNER_ONLY_TOOLS, HIVE_TOOLS, registeredToolEntry } from './shared.js';
@@ -83,6 +84,8 @@ export function finishToolSurface(ctx: ToolContext): void {
   listHandlers.set('tools/call', async (request, extra) => {
     const params = (request as { params?: { name?: unknown; arguments?: unknown } }).params;
     if (params?.name !== 'remember') return callRemember(request, extra);
+    const batch = fillBatchStatement(params.arguments);
+    if (batch) return callRemember({ ...(request as object), params: { ...params, arguments: batch.args } }, extra);
     const fixed = tolerateRememberArgs(params.arguments);
     if (!fixed) {
       const result = await callRemember(request, extra) as CallToolResult;

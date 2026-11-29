@@ -82,7 +82,8 @@ describe('the engine started with nothing npm provides', () => {
 
     child.kill('SIGTERM');
     expect(await exited).toEqual({ code: 0, signal: null });
-  }, 90_000);
+  // Allow the 60 s HTTP readiness bound plus the 30 s log bound and shutdown cleanup.
+  }, 120_000);
 });
 
 describe('the OpenAI SDK is loaded where it is constructed', () => {

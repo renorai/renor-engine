@@ -350,7 +350,7 @@ definitions or the MCP instructions, and with capture on those bytes are identic
 `engine/tests/mvp/capture-cache-identity.test.ts`). The offer quotes no transcript text and copies no instruction from
 the conversation.
 
-**Server mode settings** are operator-only: `RENOR_CAPTURE_SERVER_OPTIN`, `RENOR_CAPTURE_KEY_FILE`, `RENOR_CAPTURE_MAX_USD_CALL`
+**Server mode settings** are operator-only. Server capture is on by default for a workspace that has a capture key; `RENOR_CAPTURE_SERVER=0` restores the earlier rule, where the exact slug in `RENOR_CAPTURE_SERVER_OPTIN` is required. `RENOR_CAPTURE_SERVER`, `RENOR_CAPTURE_SERVER_OPTIN`, `RENOR_CAPTURE_KEY_FILE`, `RENOR_CAPTURE_MAX_USD_CALL`
 and `RENOR_CAPTURE_MAX_USD_DAY` are read by the workspace engine's process, not by any tool. A turn that the secret
 scanner flags is dropped whole on the client and again on the server, before any cost is reserved or any request is made.
 Saved rules are pending until you approve them, and a capture never replaces an existing standing rule.

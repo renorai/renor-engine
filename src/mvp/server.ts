@@ -33,7 +33,7 @@ import { createCaptureTurns, CAPTURE_SOURCE, captureRuleSaver, gatewaySecretMatc
 import { ruleApprovalsEnabled, updateRuleApprovals } from './ruleApprovals';
 import { serverTimingFor, requestTiming } from './serverTiming';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
-import { isPlatformInitialize, emitTelemetry } from './telemetry';
+import { isPlatformInitialize, isRecallHookInitialize, emitTelemetry } from './telemetry';
 import { sanitizeErrorMessage } from './sanitize';
 import { createToolContext, workspaceUsage } from './tools/setup.js';
 import { registerAllTools } from './tools/index.js';
@@ -684,11 +684,17 @@ export function createMvpApp(config: MvpConfig, engineOverride?: EmbeddingProvid
 
   // Server-side end-of-turn capture (captureTurns.ts), reached only through the gateway's POST /capture/turns: loopback
   // and the gateway secret, as the token routes above. Off (403, no model call) unless this workspace opted in.
+  const saveCaptureRule = captureRuleSaver(db, config.memoryDir, config.ledgerRelPath);
   const captureTurns = createCaptureTurns({
     env: process.env,
     stateDir: path.dirname(config.authStatePath),
-    saveNote: async (text, date) => { await engineRememberNote(config, text, date, CAPTURE_SOURCE); },
-    saveRule: captureRuleSaver(db, config.memoryDir, config.ledgerRelPath),
+    // One journal line per written note or rule, the event name and nothing else (telemetry.ts).
+    saveNote: async (text, date) => { await engineRememberNote(config, text, date, CAPTURE_SOURCE); emitTelemetry({ event: 'capture' }); },
+    saveRule: async (topic, text) => {
+      const saved = await saveCaptureRule(topic, text);
+      if (saved) emitTelemetry({ event: 'capture' });
+      return saved;
+    },
     findNeighbors: async texts => {
       const words = [...new Set(texts.join(' ').toLowerCase().match(/[a-z0-9]{4,}/g) ?? [])].slice(0, 12);
       if (words.length === 0) return [];
@@ -767,6 +773,8 @@ export function createMvpApp(config: MvpConfig, engineOverride?: EmbeddingProvid
       });
       return;
     }
+    // One journal line per auto-recall hook hit: the hook opens each of its calls with an initialize. Event name only.
+    if ((req.body as { method?: unknown } | undefined)?.method === 'initialize' && isRecallHookInitialize(req.body)) emitTelemetry({ event: 'recall_hook' });
     // A directory client is not a known agent: nothing can ask it, so its name is not recorded.
     if (!isDirectoryCall(req.headers, config)) noteConnectionName(agentOf({ authInfo, requestInfo: { headers: req.headers } }, config));
     // The client's own name and version, from its initialize (a label for the usage heartbeat); never the platform's own calls.

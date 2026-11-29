@@ -17,7 +17,7 @@ import { oneLine, type JudgedFact, type PairVerdict, type Verdict } from './adju
  * the second look can only make the dreamer write less when it is unavailable.
  */
 
-export const REVIEW_VERSION = 'dreamer-review-v1';
+export const REVIEW_VERSION = 'dreamer-review-v2';
 export type ReviewMode = 'uncertain' | 'updates' | 'both';
 
 const VERDICTS: readonly Verdict[] = ['updates', 'same', 'coexist', 'uncertain'];
@@ -30,6 +30,8 @@ export const REVIEW_SYSTEM_PROMPT = [
   '- "same": they say the same thing in different words or detail. No value is replaced.',
   '- "coexist": both are true at once, or the newer one does not hold in the way the older one does.',
   '- "uncertain": the record does not let you tell.',
+  '',
+  'A completed move or completed change is an update, not a second fact: when the person says something has moved, finished or changed, the stored fact must take the new state rather than leave parallel or contradictory old and new facts.',
   '',
   'Before you answer "updates", look for a reason both could hold, and answer "coexist" if you find one:',
   '1. the predicate holds a collection, so the newer value is another member (what a thing supports, integrates with, runs on, exports or offers; who is on its team; which languages, skills or certifications someone has);',

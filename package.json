@@ -1,6 +1,6 @@
 {
   "name": "renor-engine",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "description": "Local-first semantic memory — indexing, multi-signal retrieval, MCP",
   "main": "dist/cli.js",
   "files": [
