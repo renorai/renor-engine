@@ -4,10 +4,10 @@ import { deepSearchEnabled, defaultContextMaxTokens } from '../../retrieval/orch
 import { buildAgentContext } from '../agentMemory.js';
 import { indexNotice } from '../factsLane.js';
 import { identityLine } from '../identity.js';
+import { ruleApprovalsEnabled } from '../ruleApprovals.js';
 import { contextItems } from '../readUsefulness.js';
 import { observeEnabled } from '../observations.js';
 import { applyCitationLock, citationLockEnabled } from '../citationLock.js';
-import { applyCurrentValueLine, currentValueLineEnabled } from '../currentValueLine.js';
 import { ledgerNoteMatcher } from '../../retrieval/ledgerPresentation.js';
 import { workspaceIsEmpty, EMPTY_WORKSPACE_NOTE } from '../../memory/whatsNew.js';
 import { callOrigin, headerText, toolError } from './shared.js';
@@ -27,6 +27,7 @@ export function registerGetContextTool(ctx: ToolContext): void {
       scope: z.string().optional().describe('Optional memory scope to restrict context'),
       max_tokens: z.number().int().min(128).max(replyCeiling()).optional().describe('Token budget for the whole reply (o200k tokenizer), default ' + (deepSearchEnabled() ? defaultContextMaxTokens() + ' (deep search; RENOR_DEEP_SEARCH=0 makes it 800)' : '800')),
       include_history: z.boolean().optional().describe('Also return superseded (corrected) memory events, labelled as historical. Default false: only current memory.'),
+      ...(ruleApprovalsEnabled() ? { include_pending_rules: z.boolean().optional().describe('Audit agent-authored standing rules that the user has not approved. Default false: pending rules are omitted.') } : {}),
       ...(explainAdvertised(ctx.profile, ctx.toolProfile) ? { explain: z.boolean().optional().describe(EXPLAIN_ARG_DESCRIPTION) } : {}),
     },
   }, async (args, extra) => {
@@ -40,6 +41,7 @@ export function registerGetContextTool(ctx: ToolContext): void {
         origin: callOrigin(extra, config),
         maxTokens: args.max_tokens,
         includeHistory: args.include_history,
+        includePendingRules: args.include_pending_rules,
         explainTrace: explain,
         reader: readerOf(extra),
         evidence,
@@ -51,10 +53,8 @@ export function registerGetContextTool(ctx: ToolContext): void {
       // RENOR_ANSWER_CITATION_LOCK (off by default, issue #2075): only memories the reader can open stay. Unset leaves the reply byte for byte.
       const checked = citationLockEnabled() ? applyCitationLock(body, config.memoryDir, ledgerNoteMatcher(config)) : body;
       usefulness.measure('get_context', () => contextItems(checked));
-      // RENOR_CURRENT_VALUE_LINE (off by default, lever current-value-answer-line): one `currentValue` line first. Unset leaves the reply byte for byte.
-      const lined = currentValueLineEnabled() ? applyCurrentValueLine(checked) : checked;
       const hasObservations = observeEnabled() && Array.isArray(checked.memories) && checked.memories.some(memory => memory?.source === 'observation');
-      const withNotice = workspaceIsEmpty(db) && !hasObservations ? { ...lined, notice: [checked.notice, EMPTY_WORKSPACE_NOTE].filter(Boolean).join(' ') } : lined;
+      const withNotice = workspaceIsEmpty(db) && !hasObservations ? { ...checked, notice: [checked.notice, EMPTY_WORKSPACE_NOTE].filter(Boolean).join(' ') } : checked;
       if (!explain) return jsonResult(withNotice);
       noteStage(explain, 'reply', Array.isArray(checked.memories) ? checked.memories.length : 0);
       return jsonResult({ ...withNotice, explain: explainReply(explain) });

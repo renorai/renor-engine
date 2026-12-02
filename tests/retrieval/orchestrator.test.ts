@@ -49,6 +49,18 @@ describe('session date helpers', () => {
     expect(resolveSessionDate('{"date":"invalid"}', '2026-10-11')).toBeUndefined();
   });
 
+  it('reads a day that does not exist in its month as undated, never as the next month (issue #2507)', () => {
+    for (const claim of ['2024-02-30', '2024/02/31 (Sat) 10:00', '2023-02-29T00:00:00Z', '2024-04-31', '2024-04-31T10:00:00+02:00', '2024-13-01', '2024-00-10']) {
+      expect(sessionDateMs(claim), claim).toBe(Number.NEGATIVE_INFINITY);
+      expect(resolveSessionDate(JSON.stringify({ session_date: claim }), '2026-10-11T10:00:00.000Z'), claim).toBeUndefined();
+    }
+    // Real calendar days, including a leap day and month ends, read as before.
+    expect(sessionDateMs('2024-02-29')).toBe(Date.UTC(2024, 1, 29));
+    expect(sessionDateMs('2024/04/30 (Tue) 10:00')).toBe(Date.UTC(2024, 3, 30, 10));
+    expect(sessionDateMs('2024-12-31T23:30:00-02:00')).toBe(Date.UTC(2025, 0, 1, 1, 30));
+    expect(resolveSessionDate('{"session_date":"2024-02-29"}', '2026-10-11T10:00:00.000Z')).toBe('2024-02-29');
+  });
+
   it('shows no date for a claim that cannot be read as an instant, and keeps its place in the order', () => {
     for (const claim of ['2099-01-01T10:00', '2099-01-01 10:00', '2099-01-01T25:00:00Z', '2099-01-01T99:99:99.000Z']) {
       expect(resolveSessionDate(JSON.stringify({ session_date: claim }), '2026-10-11T10:00:00.000Z'), claim).toBeUndefined();
@@ -112,6 +124,23 @@ describe('retrieveContext', () => {
     const result = await retrieveContext(db, undefined, undefined, 'bicycle', 5, []);
     expect(result.hits.map(h => h.notePath)).toEqual(['/v/bike.md']);
     expect(await retrieveContext(db, undefined, undefined, 'zeppelin', 5, [])).toMatchObject({ hits: [] });
+    db.close();
+  });
+
+  it('with no embedding provider, ranks the strongest keyword match first and keeps it when the page is small', async () => {
+    const db = openDb(DB); runMigrations(db);
+    const note = db.prepare("INSERT INTO notes VALUES (?,?,'note','h','2026-03-30','{}')");
+    const chunk = db.prepare("INSERT INTO chunks (note_path,heading_path,text,start_line,end_line,token_count,chunk_hash) VALUES (?,?,?,?,?,?,?)");
+    for (let i = 0; i < 5; i++) {
+      note.run(`/v/door${i}.md`, `Door ${i}`);
+      chunk.run(`/v/door${i}.md`, '', 'The garage door was painted green.', 0, 2, 7, `hd${i}`);
+    }
+    note.run('/v/bike.md', 'Bike');
+    chunk.run('/v/bike.md', '', 'The red bicycle lives in the garage.', 0, 2, 8, 'hb');
+    const result = await retrieveContext(db, undefined, undefined, 'bicycle garage', 2, []);
+    expect(result.hits.map(h => h.notePath)).toContain('/v/bike.md');
+    const top = [...result.hits].sort((a, b) => b.score - a.score)[0];
+    expect(top.notePath).toBe('/v/bike.md');
     db.close();
   });
 

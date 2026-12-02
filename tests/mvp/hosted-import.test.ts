@@ -154,7 +154,8 @@ describe.skipIf(HTTP_SERVER_UNSUPPORTED)('hosted vault import over authenticated
       expect(await call(t.client, 'undo_import', { batchId: previewB.batchId })).toMatchObject({ retired: 2, preserved: [] });
       expect((await call(t.client, 'search_text', { query: 'Silverpine' })).results).toEqual([]);
     } finally { await t.client.close(); }
-  });
+    // Starts a service, completes an OAuth login and makes ~12 MCP calls: on a busy gate slot that outruns vitest's 5 s default.
+  }, 30_000);
 
   it('continues undoing a creator batch when a re-asserted note is gone', async () => {
     const t = await tenant();

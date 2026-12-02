@@ -13,6 +13,13 @@ export interface CaptureDiagnostics {
   rule_candidates?: number;
   observations?: number;
   rules?: number;
+  /** Items past the caps (5 observations, 3 rules) that were dropped from an otherwise valid reply. Set only when some were cut. */
+  observations_cut?: number;
+  rules_cut?: number;
+  /** The route's one second try after invalid_json or truncated_output: the first failure, and how the second try went. */
+  retry_of?: string;
+  retry?: 'recovered' | 'failed' | 'not_admitted';
+  retry_failure?: string;
 }
 
 export const CAPTURE_MODEL_DEFAULT = 'claude-haiku-5-5';
@@ -80,29 +87,56 @@ function realDate(v: unknown): v is string {
   return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
 }
 
+export const CAPTURE_MAX_OBSERVATIONS = 5;
+export const CAPTURE_MAX_RULES = 3;
+
+/**
+ * The one JSON object in a reply: the bare reply, else the body of a code fence (```json ... ```), else the text from the
+ * first `{` to the last `}` (a sentence before or after the object). Null when none of these parses to a JSON object.
+ */
+function replyObject(text: string): Record<string, unknown> | null {
+  const trimmed = text.trim();
+  const candidates = [trimmed];
+  const fence = /```[a-zA-Z]*[ \t]*\r?\n?([\s\S]*?)```/.exec(trimmed);
+  if (fence) candidates.push(fence[1].trim());
+  const open = trimmed.indexOf('{');
+  const close = trimmed.lastIndexOf('}');
+  if (open >= 0 && close > open) candidates.push(trimmed.slice(open, close + 1));
+  for (const candidate of candidates) {
+    try {
+      const value: unknown = JSON.parse(candidate);
+      if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>;
+    } catch { /* try the next reading */ }
+  }
+  return null;
+}
+
 export function parseCaptureReply(
   text: string,
-  diagnostics?: Pick<CaptureDiagnostics, 'observation_candidates' | 'rule_candidates'>,
+  diagnostics?: Pick<CaptureDiagnostics, 'observation_candidates' | 'rule_candidates' | 'observations_cut' | 'rules_cut'>,
   defaultDate?: string,
 ): Pick<CaptureResult, 'observations' | 'rules'> | null {
-  let value: unknown;
-  try { value = JSON.parse(text); } catch { return null; }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const v = value as Record<string, unknown>;
-  if (!Array.isArray(v.observations) || !Array.isArray(v.rules) || v.observations.length > 5 || v.rules.length > 3) return null;
+  const v = replyObject(text);
+  if (!v) return null;
+  if (!Array.isArray(v.observations) || !Array.isArray(v.rules)) return null;
+  // Over the caps keeps the first items (the caps stay); the diagnostics say how many were cut.
+  const observationsCut = Math.max(0, v.observations.length - CAPTURE_MAX_OBSERVATIONS);
+  const rulesCut = Math.max(0, v.rules.length - CAPTURE_MAX_RULES);
   if (diagnostics) {
     diagnostics.observation_candidates = v.observations.length;
     diagnostics.rule_candidates = v.rules.length;
+    if (observationsCut > 0) diagnostics.observations_cut = observationsCut;
+    if (rulesCut > 0) diagnostics.rules_cut = rulesCut;
   }
   const kinds = new Set(['decision', 'preference', 'fact', 'status', 'correction']);
-  const observations = v.observations.filter((x): x is CaptureObservation => {
+  const observations = v.observations.slice(0, CAPTURE_MAX_OBSERVATIONS).filter((x): x is CaptureObservation => {
     if (!x || typeof x !== 'object') return false;
     const o = x as Record<string, unknown>;
     // A missing, null or empty date means the day of the request; a present but malformed date is still rejected.
     if (defaultDate !== undefined && (o.date === undefined || o.date === null || o.date === '')) o.date = defaultDate;
     return realDate(o.date) && typeof o.text === 'string' && o.text.length > 0 && o.text.length < 280 && kinds.has(String(o.kind));
   });
-  const rules = v.rules.filter((x): x is CaptureRule => {
+  const rules = v.rules.slice(0, CAPTURE_MAX_RULES).filter((x): x is CaptureRule => {
     if (!x || typeof x !== 'object') return false;
     const r = x as Record<string, unknown>;
     return typeof r.text === 'string' && r.text.length > 0 && r.text.length < 280

@@ -4,6 +4,7 @@ import os from 'os';
 import path from 'path';
 import { openDb } from '../../src/db/client';
 import { runMigrations } from '../../src/db/schema';
+import { askAgent } from '../../src/memory/requests';
 import { readWhatsNew, whatsNewPageFromEnv } from '../../src/memory/whatsNew';
 import { removeTestDir } from '../helpers/removeDb';
 
@@ -142,5 +143,53 @@ describe('whats_new', () => {
     const second = readWhatsNew(database, { agent: 'beta', now: new Date('2026-10-08T12:00:05.000Z') });
     expect(second.items.map((item) => item.summary)).toEqual(['at as_of']);
     expect(readWhatsNew(database, { agent: 'beta', now: new Date('2026-10-08T12:00:10.000Z') }).items).toEqual([]);
+  });
+
+  it('leaves synthetic canary rows out of the default feed, and shows them with includeCanaries', () => {
+    const database = db();
+    for (let i = 0; i < 100; i++) {
+      save(database, `2026-10-08T${String(10 + Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}:00.000Z`, 'ops', 'global', 'retire', `Synthetic canary ${i} - Safe to delete`);
+    }
+    for (let i = 0; i < 3; i++) save(database, `2026-10-08T0${i}:00:00.000Z`, 'richard', 'global', 'store', `real work ${i}`);
+    const feed = readWhatsNew(database, { agent: 'firstmate', now: NOW, limit: 10, includeCanaries: false });
+    expect(feed.items.filter((item) => /synthetic canary/i.test(item.summary ?? ''))).toEqual([]);
+    expect(feed.items.map((item) => item.summary).sort()).toEqual(['real work 0', 'real work 1', 'real work 2']);
+    expect(feed.cursor).toBeNull();
+    const ops = readWhatsNew(database, { agent: 'firstmate', now: NOW, limit: 10, includeCanaries: true, since: '2026-10-01T00:00:00.000Z' });
+    expect(ops.items).toHaveLength(10);
+    expect(ops.items.every((item) => /synthetic canary/i.test(item.summary ?? ''))).toBe(true);
+  });
+
+  it('RENOR_WHATS_NEW_CANARIES=1 restores the earlier feed', () => {
+    const database = db();
+    save(database, '2026-10-08T01:00:00.000Z', 'ops', 'global', 'retire', 'Synthetic canary - Safe to delete');
+    process.env.RENOR_WHATS_NEW_CANARIES = '1';
+    try {
+      expect(readWhatsNew(database, { agent: 'firstmate', now: NOW }).items).toHaveLength(1);
+    } finally {
+      delete process.env.RENOR_WHATS_NEW_CANARIES;
+    }
+    expect(readWhatsNew(database, { agent: 'firstmate', now: NOW, since: '2026-10-01T00:00:00.000Z' }).items).toHaveLength(0);
+  });
+
+  it('canary requests are left out before the page cap and the count, so they never crowd out a real request', () => {
+    const database = db();
+    askAgent(database, { from: 'richard', to: 'firstmate', request: 'a real request, the oldest', now: new Date('2026-10-08T00:00:00.000Z') });
+    for (let i = 0; i < 25; i++) {
+      askAgent(database, { from: 'ops', to: 'firstmate', request: `Synthetic canary ${i} - Safe to delete`, now: new Date(`2026-10-08T01:${String(i).padStart(2, '0')}:00.000Z`) });
+    }
+    const feed = readWhatsNew(database, { agent: 'firstmate', now: NOW, since: '2026-10-01T00:00:00.000Z' });
+    expect(feed.items.filter((item) => item.kind === 'request').map((item) => item.summary)).toEqual(['a real request, the oldest']);
+    expect(feed.more_requests).toBeUndefined();
+    expect(feed.more_requests_hint).toBeUndefined();
+    process.env.RENOR_WHATS_NEW_CANARIES = '1';
+    try {
+      const all = readWhatsNew(database, { agent: 'firstmate', now: NOW, since: '2026-10-01T00:00:00.000Z' });
+      expect(all.items.filter((item) => item.kind === 'request')).toHaveLength(20);
+      expect(all.more_requests).toBe(6);
+      expect(all.items.some((item) => item.summary === 'a real request, the oldest')).toBe(false);
+    } finally {
+      delete process.env.RENOR_WHATS_NEW_CANARIES;
+    }
   });
 });

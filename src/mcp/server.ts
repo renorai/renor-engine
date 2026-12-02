@@ -34,7 +34,6 @@ import { HANDOFF_ARG_DESCRIPTIONS, HANDOFF_TOOL_DESCRIPTION, HANDOFF_TOOL_NAME, 
 import { ENGINE_VERSION } from '../buildIdentity';
 import { errorClassOf, labelsOf, usageRecorder, type UsageRecorder } from '../sharing/usage';
 import { sharingDirFor } from '../sharing/state';
-import { resolveRerankTopN } from '../retrieval/plainWording';
 import { layeredScopeEnabled, recordSaveOrigin } from '../mvp/layeredScope';
 import { originFromDirectory } from '../recall/origin';
 import * as z from 'zod';
@@ -141,14 +140,14 @@ export function createMcpTools(
       }
       return { facts, memories, rankedBy: 'score', ...(query ? {} : { notice: 'No query: pass the current request for matching memories.' }) };
     },
-    async search_text(args: { query: string; top_k?: number }) {
+    async search_text(args: { query: string; top_k?: unknown }) {
       const results = await call('keyword', { query: args.query, topK: args.top_k });
       // A sentence is almost never one exact phrase in a note (#1902). With no embeddings and nothing found, search its words, as the
       // old `search` tool did: any-word over the stemmed index, a correction listed before the value it replaces. RENOR_SEARCH_TEXT_FALLBACK=0
       // (or RENOR_KEYWORD_DEFAULTS=0) restores the exact-phrase reply.
       if (Array.isArray(results) && results.length === 0 && !provider && searchTextFallbackEnabled()) {
         // Held to search_text's own bounds: at most 50 hits and 200 characters of query, as the exact search.
-        const limit = Math.min(args.top_k ?? 20, 50);
+        const limit = pickTopK(args, 20, 50);
         const found = await call('search', { query: args.query.slice(0, 200), topK: limit });
         // An evidence pass may add a hit to the page: the reply is cut to the limit, as the exact search's is.
         const hits = ((Array.isArray(found) ? found : (found as { hits?: unknown[] }).hits ?? []) as unknown[]).slice(0, limit);
@@ -647,7 +646,7 @@ export async function startMcpServer(
   const usage = usageRecorder(learning?.sharingDir ?? sharingDirFor(null), {
     transport: 'stdio',
     labels: () => labelsOf({
-      embedding: config.embeddingProvider === 'eval-hash' ? 'other' : config.embeddingProvider, model: null, rerankTopN: resolveRerankTopN(),
+      embedding: config.embeddingProvider === 'eval-hash' ? 'other' : config.embeddingProvider, model: null, rerankTopN: 0,
       vectors: vectorIndex !== undefined,
     }),
     sizes: () => {

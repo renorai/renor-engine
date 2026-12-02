@@ -38,7 +38,7 @@ import { sanitizeErrorMessage } from './sanitize';
 import { createToolContext, workspaceUsage } from './tools/setup.js';
 import { registerAllTools } from './tools/index.js';
 import { finishToolSurface } from './tools/finalize.js';
-import { log, headerText, trustedIdentity, agentOf, isDashboardCall, isDirectoryCall } from './tools/shared.js';
+import { log, headerText, trustedIdentity, agentOf, isDashboardCall, isDirectoryCall, indexSavedNote } from './tools/shared.js';
 export { DASHBOARD_HEADER, DIRECTORY_HEADER, toolError, SEARCH_REFUSAL_REASONS } from './tools/shared.js';
 
 export interface MvpApp {
@@ -689,7 +689,13 @@ export function createMvpApp(config: MvpConfig, engineOverride?: EmbeddingProvid
     env: process.env,
     stateDir: path.dirname(config.authStatePath),
     // One journal line per written note or rule, the event name and nothing else (telemetry.ts).
-    saveNote: async (text, date) => { await engineRememberNote(config, text, date, CAPTURE_SOURCE); emitTelemetry({ event: 'capture' }); },
+    // Indexed in the same call, as a remember save is, so search finds a captured note at once (#2506: it used to wait for
+    // the next save or index_memory). indexSavedNote never throws: a failed pass leaves the note saved and pending.
+    saveNote: async (text, date) => {
+      const note = await engineRememberNote(config, text, date, CAPTURE_SOURCE);
+      emitTelemetry({ event: 'capture' });
+      await indexSavedNote(db, config, engine, digests, note.file);
+    },
     saveRule: async (topic, text) => {
       const saved = await saveCaptureRule(topic, text);
       if (saved) emitTelemetry({ event: 'capture' });

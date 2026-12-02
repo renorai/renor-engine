@@ -42,6 +42,12 @@ export interface VertexStub {
   tokenRequest(count: number): Promise<void>;
   /** Reset the next `count` predict requests instead of answering them: the socket is destroyed as the request arrives, as a connection the service closed meanwhile is. */
   resetNext(count?: number): void;
+  /**
+   * Answer the next `count` predict requests with 429, whatever `mode` says, then answer as `mode` does: a service that
+   * refuses a known number of requests and recovers, so a test of a retry is ordered by the requests the stub saw, not by a timer
+   * racing the caller's token exchange.
+   */
+  throttleNext(count: number): void;
   /** Close the connections that have no request on them now, as Google's front end does when its idle timeout runs out. */
   closeIdleConnections(): void;
   /**
@@ -80,6 +86,7 @@ export async function startVertexStub(options: { keepAliveHint?: boolean; tokenL
     tokens: { requests: 0, lifetimeS: options.tokenLifetimeS ?? 3600, delayMs: 0, failing: 0, used: [] as string[], hold: false },
   };
   let resetting = 0;
+  let throttling = 0;
   const heldTokens: Array<() => void> = [];
   const tokenWaiters: Array<{ count: number; resolve: () => void }> = [];
 
@@ -116,11 +123,14 @@ export async function startVertexStub(options: { keepAliveHint?: boolean; tokenL
         req.socket.destroy();
         return;
       }
+      const throttled = throttling > 0;
+      if (throttled) throttling--;
       const answer = async () => {
         if (stub.delayMs > 0) await new Promise(resolve => setTimeout(resolve, stub.delayMs));
-        if (stub.mode === 'throttle' || stub.mode === 'unavailable') {
-          res.writeHead(stub.mode === 'throttle' ? 429 : 503, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: { code: stub.mode === 'throttle' ? 429 : 503, message: 'synthetic outage' } }));
+        if (throttled || stub.mode === 'throttle' || stub.mode === 'unavailable') {
+          const status = throttled || stub.mode === 'throttle' ? 429 : 503;
+          res.writeHead(status, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: status, message: 'synthetic outage' } }));
           return;
         }
         const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { instances: Array<{ content: string; task_type: string }> };
@@ -159,6 +169,7 @@ export async function startVertexStub(options: { keepAliveHint?: boolean; tokenL
     baseUrl: origin,
     keyFile,
     resetNext(count = 1) { resetting += count; },
+    throttleNext(count: number) { throttling += count; },
     releaseTokens() { for (const reply of heldTokens.splice(0)) reply(); },
     tokenRequest(count: number) {
       return stub.tokens.requests >= count ? Promise.resolve() : new Promise<void>(resolve => { tokenWaiters.push({ count, resolve }); });

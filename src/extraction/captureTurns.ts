@@ -6,11 +6,13 @@
  * Per request, in order: opt-in check (403 capture_not_enabled) → strict body check (400) → secret screen over every turn
  * (a turn with a secret is dropped whole; a scanner failure answers 503 before anything else) → model and cool-down checks →
  * per-call cap and daily cap, both on a conservative maximum cost, reserved under a lock before the call (429) → one model call
- * → settle the reservation to the call's real cost (or keep it whole when the usage is unknown) → save what passes.
+ * → settle the reservation to the call's real cost (or keep it whole when the usage is unknown) → on invalid_json or
+ * truncated_output, one second call when both caps still cover it (reserved and settled the same way) → save what passes.
  *
  *   observations  saved as dated notes through the normal note writer (source `capture-server`), so the secret guard
- *                 (appendDailyEntry) applies. One whose text repeats one of the last 200 captured saves is skipped
- *                 (equal, or token overlap of at least 0.8 of the longer text). A text the scanner flags is not saved.
+ *                 (appendDailyEntry) applies, and indexed in the same call. One whose text repeats one of the last 200
+ *                 captured saves is skipped (equal, or token overlap of at least 0.8 of the longer text with the same
+ *                 negation: "X does not work" never repeats "X works"). A text the scanner flags is not saved.
  *   rules         saved as new pending `standing rule` facts, only while rule approvals are on (RENOR_RULE_APPROVALS). A
  *                 topic that already has a current fact is skipped: a capture never supersedes or retires an existing fact.
  *
@@ -139,10 +141,34 @@ export function gatewaySecretMatches(presented: string, expected: string): boole
   return crypto.timingSafeEqual(digest(presented), digest(expected));
 }
 
-function overlap(a: Set<string>, b: Set<string>): number {
-  let shared = 0;
-  for (const token of a) if (b.has(token)) shared++;
-  return shared / Math.max(a.size, b.size, 1);
+/**
+ * Whether a normalised text says something is not so: "not", "never", "no" and the like, or the "n't" of a contraction
+ * (`normalise` splits "doesn't" into "doesn t"; written without its apostrophe it is "doesnt").
+ */
+const NEGATIONS = new Set(['not', 'no', 'never', 'none', 'nobody', 'nothing', 'nowhere', 'neither', 'nor', 'without', 'cannot', 't']);
+const CONTRACTED_NEGATION = /^(do|does|did|is|are|was|were|has|have|had|ca|can|could|should|would|wo|must|need|ai)nt$/;
+function negated(tokens: Iterable<string>): boolean {
+  for (const t of tokens) if (NEGATIONS.has(t) || CONTRACTED_NEGATION.test(t)) return true;
+  return false;
+}
+
+/** A note's words with how often each occurs: "2026-12-12" normalises to "2026 12 12", whose second "12" is a word too. */
+function wordCounts(key: string): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const word of key.split(' ')) if (word) counts.set(word, (counts.get(word) ?? 0) + 1);
+  return counts;
+}
+
+/**
+ * Whether one note only restates the other: one note's words are all in the other ("... store" and "... store now") and
+ * they share at least DEDUPE_OVERLAP of the longer note's words. When each note has a word the other lacks, one replaces
+ * something ("Postgres" to "SQLite", a new date, another subject): that is a new value, not a repeat (#2598).
+ */
+function restates(a: Map<string, number>, b: Map<string, number>): boolean {
+  const size = (m: Map<string, number>) => { let n = 0; for (const c of m.values()) n += c; return n; };
+  const [small, large] = size(a) <= size(b) ? [a, b] : [b, a];
+  for (const [word, count] of small) if ((large.get(word) ?? 0) < count) return false;
+  return size(small) / Math.max(size(large), 1) >= DEDUPE_OVERLAP;
 }
 
 /**
@@ -252,14 +278,18 @@ export function createCaptureTurns(deps: CaptureTurnsDeps): (body: unknown) => P
   const callsFile = path.join(deps.stateDir, 'capture-calls.jsonl');
   let cooldownUntil = 0;
   let consecutiveContentFailures = 0;
-  const recent: Array<{ key: string; tokens: Set<string> }> = [];
+  const recent: Array<{ key: string; words: Map<string, number>; negated: boolean }> = [];
 
+  // A negative result is not a repeat of the positive it is nearly word for word ("the user decided not to use Postgres for
+  // the gateway store" shares 9 of 10 words with the save without "not"): a match must also say the same thing about it (#2506).
   const isDuplicate = (key: string): boolean => {
-    const tokens = new Set(key.split(' ').filter(Boolean));
-    return recent.some(r => r.key === key || overlap(r.tokens, tokens) >= DEDUPE_OVERLAP);
+    const words = wordCounts(key);
+    const saysNot = negated(words.keys());
+    return recent.some(r => r.key === key || (r.negated === saysNot && restates(r.words, words)));
   };
   const remembered = (key: string): void => {
-    recent.push({ key, tokens: new Set(key.split(' ').filter(Boolean)) });
+    const words = wordCounts(key);
+    recent.push({ key, words, negated: negated(words.keys()) });
     if (recent.length > DEDUPE_WINDOW) recent.shift();
   };
 
@@ -327,20 +357,53 @@ export function createCaptureTurns(deps: CaptureTurnsDeps): (body: unknown) => P
         messages: messages.length, chars,
       });
 
-      const result = await extractCapture(messages, cfg, deps.fetchImpl, diagnostics, day);
-      log(`[capture] extraction ${JSON.stringify({ ...diagnostics, upstream: undefined })}`);
-      // Settle to the real charge when the usage is known and within the reservation; otherwise the whole reservation stands.
-      const charged = result?.usd ?? reserve;
-      const usageKnown = result !== null && result.usd !== null;
-      settleSpend(spendFile, day, reserve, charged);
-      appendCall(callsFile, {
-        event: 'settled', ok: result ? 1 : 0, usage_known: usageKnown ? 1 : 0,
-        in_tokens: result?.inTokens ?? 0, out_tokens: diagnostics.output_tokens ?? 0,
-        cache_write_tokens: result?.cacheWriteTokens ?? 0, cache_read_tokens: result?.cacheReadTokens ?? 0,
-        usd_est: charged, messages: messages.length, chars,
-      });
+      /** One model call against an admitted reservation: logged, settled and recorded like every call. */
+      const call = async (d: CaptureDiagnostics, attempt: number) => {
+        const r = await extractCapture(messages, cfg, deps.fetchImpl, d, day);
+        const tag: Record<string, number> = attempt > 1 ? { attempt } : {};
+        log(`[capture] extraction ${JSON.stringify({ ...d, upstream: undefined, ...tag })}`);
+        // Settle to the real charge when the usage is known and within the reservation; otherwise the whole reservation stands.
+        const charged = r?.usd ?? reserve;
+        const usageKnown = r !== null && r.usd !== null;
+        settleSpend(spendFile, day, reserve, charged);
+        appendCall(callsFile, {
+          event: 'settled', ok: r ? 1 : 0, usage_known: usageKnown ? 1 : 0,
+          in_tokens: r?.inTokens ?? 0, out_tokens: d.output_tokens ?? 0,
+          cache_write_tokens: r?.cacheWriteTokens ?? 0, cache_read_tokens: r?.cacheReadTokens ?? 0,
+          usd_est: charged, messages: messages.length, chars, ...tag,
+        });
+        return r;
+      };
+      const isContentFailure = (reason: string | undefined): boolean => ['invalid_json', 'truncated_output'].includes(reason ?? '');
+
+      let result = await call(diagnostics, 1);
+      // A reply that is not usable JSON (or was cut off) is asked once more, only when the per-call and daily caps still cover
+      // a second call: it is reserved, recorded and settled exactly like the first, so both calls count against the day.
+      if (!result && isContentFailure(diagnostics.failure)) {
+        const firstFailure = diagnostics.failure;
+        if (reserve <= cfg.maxUsdCall && reserveSpend(spendFile, day, reserve, cfg.maxUsdDay) === 'admitted') {
+          appendCall(callsFile, {
+            event: 'reserved', config: captureConfigDigest(cfg, price), reserve_usd: reserve, cap_call_usd: cfg.maxUsdCall, cap_day_usd: cfg.maxUsdDay,
+            messages: messages.length, chars, attempt: 2,
+          });
+          const second: CaptureDiagnostics = { stop_reason: null, parsed: false, output_tokens: null };
+          const retried = await call(second, 2);
+          if (retried) {
+            for (const key of Object.keys(diagnostics)) delete (diagnostics as Record<string, unknown>)[key];
+            Object.assign(diagnostics, second, { retry_of: firstFailure, retry: 'recovered' });
+            result = retried;
+          } else {
+            // A second failure answers as the first one did; the second reason is kept for the log.
+            Object.assign(diagnostics, { retry: 'failed', retry_failure: second.failure });
+          }
+        } else {
+          diagnostics.retry = 'not_admitted';
+        }
+      }
       if (!result) {
-        const contentFailure = ['invalid_json', 'truncated_output'].includes(diagnostics.failure ?? '');
+        // An outage on the second try still cools down; two content failures count once, as one failed turn.
+        const contentFailure = isContentFailure(diagnostics.failure)
+          && (diagnostics.retry_failure === undefined || isContentFailure(diagnostics.retry_failure));
         consecutiveContentFailures = contentFailure ? consecutiveContentFailures + 1 : 0;
         if (!contentFailure || consecutiveContentFailures >= CONTENT_FAILURE_LIMIT) {
           cooldownUntil = now() + CAPTURE_COOLDOWN_MS;

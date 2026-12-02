@@ -657,6 +657,8 @@ export async function attachDigest(args: {
   provider: EmbeddingProvider;
   isLedgerNote?: (notePath: string) => boolean;
   queryVector?: number[];
+  /** How a stored note path is printed in the Sources line (the CLI prints paths below the vault); default: as stored. */
+  displayPath?: (stored: string) => string;
 }): Promise<{ hits: RetrievalHit[]; report: DigestReport }> {
   try {
     const { items, report } = await digestTable(args);
@@ -664,7 +666,7 @@ export async function attachDigest(args: {
     let at = 0;
     while (at < args.hits.length && args.hits[at].notePath.startsWith('_renor/')) at++;
     // RENOR_TOPIC_SUMMARY_LINKS (off by default): the rows' source notes are named so the reader can open the raw record.
-    const sources = topicSummaryLinksEnabled() ? uniqueSources(report.items) : [];
+    const sources = topicSummaryLinksEnabled() ? uniqueSources(report.items).map(args.displayPath ?? (p => p)) : [];
     return { hits: [...args.hits.slice(0, at), digestItemsToHit(items, sources), ...args.hits.slice(at)], report };
   } catch (err) {
     // Optional augmentation: a fault here must never take down the base search, and it is said, not left silent.

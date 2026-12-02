@@ -2,6 +2,7 @@ import * as z from 'zod';
 import { MAX_STATEMENT_LENGTH } from '../../memory/limits.js';
 import { assertReplaceable } from '../../memorymap/replacements.js';
 import { normalizeScope } from '../scope.js';
+import { refusalReason } from '../../toolRefusal.js';
 import { engineRememberNote } from '../engine.js';
 import { omittedWhenBlank, TIMEZONE_ARG, CITES_ARG, REPLACES_ARG, SCOPE_ARG, SOURCE_ARG_DESCRIPTION, OUT_INDEX_PASS, OUT_REPLACEMENT, sourceOf, callOrigin, indexSavedNote, toolError } from './shared.js';
 import { layeredScopeEnabled, recordSaveOrigin } from '../layeredScope.js';
@@ -39,8 +40,19 @@ export function registerRememberNoteTool(ctx: ToolContext): void {
   }, async (args, extra) => {
     try {
       const source = sourceOf(args.source, extra, config);
-      if (args.replaces !== undefined) await assertReplaceable(mapContext(), args.replaces, normalizeScope(args.scope));
-      const inference = args.replaces === undefined ? await inferReplacesFor(args.text, args.scope, source ?? 'mcp') : {};
+      let explicit = args.replaces;
+      let ignored: { replacesIgnored?: string } = {};
+      if (explicit !== undefined) {
+        try {
+          await assertReplaceable(mapContext(), explicit, normalizeScope(args.scope));
+        } catch (err) {
+          // As in remember: an id that names no memory (an invented one) must not cost the agent a retry.
+          if (refusalReason(err) !== 'memory_not_found') throw err;
+          explicit = undefined;
+          ignored = { replacesIgnored: 'replaces named a memory id that does not exist (or was retired), so no link was made; this line was saved on its own' };
+        }
+      }
+      const inference = explicit === undefined ? await inferReplacesFor(args.text, args.scope, source ?? 'mcp') : {};
       const inferred = inference.id;
       const body = await engineRememberNote(config, args.text, args.date, source, args.scope, args.timezone);
       recordNoteSave(body.file, args.text, source, body.scope);
@@ -48,12 +60,12 @@ export function registerRememberNoteTool(ctx: ToolContext): void {
         recordSaveOrigin(db, { noteId: body.id, notePath: body.file, text: args.text, origin: callOrigin(extra, config), explicitScope: args.scope });
       }
       usefulness.cited(args.cites);
-      const replaces = args.replaces ?? inferred;
+      const replaces = explicit ?? inferred;
       const replaced = replaces !== undefined && body.id
         // The source the entry was written with (engineRememberNote's default when none), so the link names the same one.
         ? await replacementReceipt(replaces, body.id, source ?? 'mcp', inferred !== undefined)
         : {};
-      return jsonResult({ ...body, ...replaced, ...(inference.possibly && inferred === undefined ? { possiblyReplaces: inference.possibly } : {}), ...(await indexSavedNote(db, config, engine, digests, body.file)) });
+      return jsonResult({ ...body, ...ignored, ...replaced, ...(inference.possibly && inferred === undefined ? { possiblyReplaces: inference.possibly } : {}), ...(await indexSavedNote(db, config, engine, digests, body.file)) });
     } catch (err) {
       return toolError(err);
     }

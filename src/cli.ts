@@ -5,7 +5,7 @@ import { loadConfig } from "./config";
 import { openIndexDb } from "./db/client";
 import { runMigrations } from "./db/schema";
 import { sqliteRuntimeProblem } from "./db/sqlite";
-import { replayLedger, resolveLedgerPath, DEFAULT_LEDGER_REL } from "./memory/lifecycle";
+import { replayLedger, REBUILD_CLEARED_TABLES, resolveLedgerPath, DEFAULT_LEDGER_REL } from "./memory/lifecycle";
 import { indexVault, MAX_NOTE_BYTES } from "./indexer/pipeline";
 import { startWatcher } from "./watcher/watcher";
 import { stalenessGate, stalenessJsonField } from "./indexer/staleness";
@@ -303,7 +303,7 @@ program
     const digestOptions = resolveDigestOptions(config);
     refuseDigestsWithoutEmbeddings(db, digestOptions, provider);
     const digested = digestOptions && provider
-      ? await attachDigest({ db, query, hits: result.hits, options: digestOptions, provider, isLedgerNote: isLedger })
+      ? await attachDigest({ db, query, hits: result.hits, options: digestOptions, provider, isLedgerNote: isLedger, displayPath: (p) => clientPath(config.vaultPath, p) })
       : null;
     // The evidence pass read the sources as stored; what is printed is what the user said.
     // Laid out for the model that reads it (RENOR_READER_LAYOUT; readerLayout.ts): the hits of a session come as one, and its time phrases are resolved. RENOR_READER_EVENTS adds event lines above them for an order or a date question.
@@ -456,7 +456,7 @@ program
       vectorIndex?.initTable(); // recreates it
       // Clear SQL derived tables atomically
       db.transaction(() => {
-        ["facts", "relations", "entities", "chunks", "notes", "applied_ledger_events"].forEach((t) =>
+        REBUILD_CLEARED_TABLES.forEach((t) =>
           db.prepare(`DELETE FROM ${t}`).run(),
         );
       })();

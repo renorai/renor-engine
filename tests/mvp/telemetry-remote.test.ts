@@ -267,7 +267,7 @@ const LEGIT: Array<[string, Record<string, unknown>]> = [
   ['a rejected call that names no argument', { event: 'tool_rejected', tool: 'get_context', kind: 'other' }],
   ['a read', READ],
   ['a read that lists the most ids it may', { ...READ, items: 20, ids: idsOf(20) }],
-  ['a read that was used', { event: 'read_used', tool: 'search_memory', read: 'abcdef01', via: 'cite', after_s: 5 }],
+  ['a read that was used', { event: 'read_used', tool: 'search_memory', read: 'abcdef01', via: 'cite', after_s: 5, rank: 1 }],
 ];
 
 /** Every value here passes a check that coerces it, or is a shape `every` and JSON.stringify read differently. */

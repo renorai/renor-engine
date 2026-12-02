@@ -154,6 +154,9 @@ describe('walkVault agrees with the reference walk, and walkVaultStats lists the
     const whole = new Date('2026-01-01T00:00:00Z');
     fs.utimesSync(file, whole, whole);
     const [before] = await walkVaultStats(dir);
+    // Before Linux 6.13 a file's change time moves in clock ticks (1 ms on the 6.8 Azure kernel, 4 ms at HZ=250), so a
+    // rewrite in the same tick as the stat above gets the same change time. Let a tick pass, as any real rewrite has.
+    await new Promise(resolve => setTimeout(resolve, 25));
     fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/./, 'X')); // the same size
     fs.utimesSync(file, whole, whole);
     const [after] = await walkVaultStats(dir);

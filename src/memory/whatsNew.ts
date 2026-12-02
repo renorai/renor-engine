@@ -20,6 +20,18 @@ export function whatsNewPageFromEnv(env: NodeJS.ProcessEnv = process.env): numbe
   if (!(n >= 1 && n <= WHATS_NEW_LIMIT)) throw new Error(`RENOR_WHATS_NEW_PAGE takes a whole number from 1 to ${WHATS_NEW_LIMIT}, not ${raw}`);
   return n;
 }
+/**
+ * True for a synthetic operational canary: the safe-to-delete rows an operator's health probe writes and retires. They are
+ * not user work, so the default feed leaves them out (RENOR_WHATS_NEW_CANARIES=1 shows them again).
+ */
+export function isSyntheticCanary(text: string | null | undefined): boolean {
+  return typeof text === 'string' && /synthetic canary/i.test(text);
+}
+
+/** True when RENOR_WHATS_NEW_CANARIES=1: the earlier feed, canary rows included. */
+export function whatsNewShowsCanaries(env: NodeJS.ProcessEnv = process.env): boolean {
+  return (env.RENOR_WHATS_NEW_CANARIES ?? '').trim() === '1';
+}
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 /**
  * At most this many open requests lead a reply (the newest); the rest are counted (`more_requests`). list_requests
@@ -110,8 +122,11 @@ export function readWhatsNew(db: Database.Database, args: {
   cursor?: string;
   now?: Date;
   limit?: number;
+  /** Keep synthetic canary rows. Default: read RENOR_WHATS_NEW_CANARIES. */
+  includeCanaries?: boolean;
 }): WhatsNewResult {
   const limit = args.limit ?? WHATS_NEW_LIMIT;
+  const includeCanaries = args.includeCanaries ?? whatsNewShowsCanaries();
   const now = (args.now ?? new Date()).toISOString();
   // One scope has several spellings (atlas, scope:atlas, project:atlas): read all of them and keep one mark.
   const scope = args.scope !== undefined && args.scope.trim() !== '' ? normalizeScope(args.scope) : null;
@@ -160,6 +175,10 @@ export function readWhatsNew(db: Database.Database, args: {
     ownSql = ' AND (author IS NULL OR author != ?)';
     params.push(args.agent);
   }
+  let canarySql = '';
+  if (!includeCanaries) {
+    canarySql = " AND COALESCE(summary, '') NOT LIKE '%synthetic canary%'";
+  }
   let scopeSql = '';
   if (scope) {
     // A row written without a scope (before migration 19, or a note retire/restore) is global.
@@ -172,7 +191,7 @@ export function readWhatsNew(db: Database.Database, args: {
     `SELECT id, action, summary, created_at, author, scope FROM write_events
       WHERE (created_at > ? OR (created_at = ? AND id > ?))
         AND created_at < ?
-        ${beforeSql}${ownSql}${scopeSql}
+        ${beforeSql}${ownSql}${canarySql}${scopeSql}
       ORDER BY created_at DESC, id DESC
       LIMIT ?`,
   ).all(...params) as Row[];
@@ -192,7 +211,7 @@ export function readWhatsNew(db: Database.Database, args: {
   });
   // Open requests stay at the front of the first page until they are answered or closed.
   // A later cursor page does not repeat them.
-  const waiting = args.cursor ? { requests: [] } : listRequestsPage(db, { agent: args.agent, status: 'open', scope: args.scope });
+  const waiting = args.cursor ? { requests: [] } : listRequestsPage(db, { agent: args.agent, status: 'open', scope: args.scope, excludeCanaries: !includeCanaries });
   const open: WhatsNewItem[] = waiting.requests.map((request) => ({
     kind: 'request',
     at: request.created_at,

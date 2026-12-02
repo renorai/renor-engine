@@ -40,6 +40,10 @@ export type TelemetryEvent =
   // journal only: the remote sinks never receive them.
   | { event: 'capture' }
   | { event: 'recall_hook' }
+  // The ledger nudge (ledgerNudge.ts): a remember receipt carried it, or the same connection saved another ledger-shaped row
+  // after it. The outcome is the whole payload, never the statement; journal only, like the two above.
+  | { event: 'ledger_nudge_shown' }
+  | { event: 'ledger_nudge_overridden' }
   | {
       event: 'auth';
       kind: (typeof AUTH_KINDS)[number];
@@ -78,6 +82,8 @@ export type TelemetryEvent =
       read: string;
       via: (typeof USE_VIAS)[number];
       after_s: number;
+      /** Where the used item stood in the reply, 1 = first. A position, never anything of the item. */
+      rank: number;
     }
   | {
       /**
@@ -156,8 +162,10 @@ export function isPlatformInitialize(body: unknown): boolean {
 }
 
 const COUNTER_FIELDS = ['event'];
+/** The journal counters: written to the local log, never forwarded to a remote sink. */
+const JOURNAL_ONLY: ReadonlySet<string> = new Set(['capture', 'recall_hook', 'ledger_nudge_shown', 'ledger_nudge_overridden']);
 const READ_FIELDS = ['event', 'tool', 'read', 'relevant', 'judged', 'items', 'ids'];
-const READ_USED_FIELDS = ['event', 'tool', 'read', 'via', 'after_s'];
+const READ_USED_FIELDS = ['event', 'tool', 'read', 'via', 'after_s', 'rank'];
 const FIRST_CALL_FIELDS = ['event', 'tool', 'recall', 'session'];
 
 /** Exactly these keys and no other: a field nobody listed is a field nobody reviewed, so the event is dropped whole. */
@@ -259,6 +267,10 @@ function cleanEvent(payload: TelemetryEvent): TelemetryEvent | null {
       return hasOnlyFields(fields, COUNTER_FIELDS) ? { event: 'capture' } : null;
     case 'recall_hook':
       return hasOnlyFields(fields, COUNTER_FIELDS) ? { event: 'recall_hook' } : null;
+    case 'ledger_nudge_shown':
+      return hasOnlyFields(fields, COUNTER_FIELDS) ? { event: 'ledger_nudge_shown' } : null;
+    case 'ledger_nudge_overridden':
+      return hasOnlyFields(fields, COUNTER_FIELDS) ? { event: 'ledger_nudge_overridden' } : null;
     case 'auth': {
       const kind = oneOf(fields.kind, AUTH_KINDS);
       return kind ? { event: 'auth', kind } : null;
@@ -297,11 +309,11 @@ function cleanEvent(payload: TelemetryEvent): TelemetryEvent | null {
     }
     case 'read_used': {
       if (!hasOnlyFields(fields, READ_USED_FIELDS)) return null;
-      const { tool, read, via, after_s } = fields;
+      const { tool, read, via, after_s, rank } = fields;
       const readTool = oneOf(tool, READ_TOOLS);
       const usedVia = oneOf(via, USE_VIAS);
-      if (!readTool || !isOpaqueId(read) || !usedVia || !isCount(after_s)) return null;
-      return { event: 'read_used', tool: readTool, read, via: usedVia, after_s };
+      if (!readTool || !isOpaqueId(read) || !usedVia || !isCount(after_s) || !isCount(rank) || rank < 1) return null;
+      return { event: 'read_used', tool: readTool, read, via: usedVia, after_s, rank };
     }
     default:
       return null;
@@ -583,7 +595,7 @@ export function emitTelemetry(payload: TelemetryEvent): void {
       ...event,
     };
     console.log(JSON.stringify(line));
-    if (line.event === 'capture' || line.event === 'recall_hook') return;
+    if (JOURNAL_ONLY.has(line.event)) return;
     dispatchRemote(forRemote(line));
   } catch {
     // Telemetry must never break the product.

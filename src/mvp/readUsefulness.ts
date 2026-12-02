@@ -17,8 +17,10 @@ import { emitTelemetry, type TelemetryEvent } from './telemetry';
  *   - names it in the optional `cites` argument of a save (a notePath, a memory id or a fact's subject a read returned), or
  *   - saves a new value for the same subject and predicate (a correction or an update).
  * The inference runs here, from what this process served; only the counts leave it, as one `read_used` event per read the
- * first time one of its items is used. A read that served nothing relevant is not tracked: its items are only the nearest
- * ones, so a later save about them says nothing about the read.
+ * first time one of its items is used. Its `rank` is where that item stood in the reply (1 = first, in the order of the
+ * read's `ids`), so a report can tell a use of a top-10 item from one the agent found further down
+ * (`useful_read_changed_at_10`, docs/USAGE-METRICS.md). A read that served nothing relevant is not tracked: its items are
+ * only the nearest ones, so a later save about them says nothing about the read.
  *
  * Opaque by construction: the ids are keyed hashes under a secret made when the process starts, so they say nothing about
  * what an item is and cannot be matched to a note or a fact by anyone who lacks it. They are stable within one run of the
@@ -51,8 +53,10 @@ interface TrackedRead {
   id: string;
   tool: ReadTool;
   at: number;
-  keys: Set<string>;
-  handles: Set<string>;
+  /** Each returned item, by key, to its 1-based position in the reply. */
+  keys: Map<string, number>;
+  /** Each other name of an item to the best position of the items it names. */
+  handles: Map<string, number>;
   used: boolean;
 }
 
@@ -74,6 +78,13 @@ function noteOfId(id: string): string {
     return hashAt > 6 ? id.slice(6, hashAt) : id.slice(6);
   }
   return id;
+}
+
+/** The lowest of the positions given, or undefined when none is. */
+function best(ranks: ReadonlyArray<number | undefined>): number | undefined {
+  let min: number | undefined;
+  for (const rank of ranks) if (rank !== undefined && (min === undefined || rank < min)) min = rank;
+  return min;
 }
 
 function windowMs(env: NodeJS.ProcessEnv): number {
@@ -127,14 +138,14 @@ export class ReadUsefulness {
       });
       if (!relevant || unique.size === 0) return;
       this.prune(at);
-      this.reads.push({
-        id,
-        tool,
-        at,
-        keys: new Set(unique.keys()),
-        handles: new Set([...unique.values()].flatMap(item => item.handles ?? [])),
-        used: false,
-      });
+      const keys = new Map<string, number>();
+      const handles = new Map<string, number>();
+      for (const item of unique.values()) {
+        const rank = keys.size + 1;
+        keys.set(item.key, rank);
+        for (const handle of item.handles ?? []) if (!handles.has(handle)) handles.set(handle, rank);
+      }
+      this.reads.push({ id, tool, at, keys, handles, used: false });
       if (this.reads.length > MAX_TRACKED_READS) this.reads.splice(0, this.reads.length - MAX_TRACKED_READS);
     } catch {
       // Measuring must never break a read.
@@ -143,28 +154,31 @@ export class ReadUsefulness {
 
   /** The agent read one memory in full (read_memory). */
   readInFull(memoryId: string): void {
-    this.use('read', read => read.keys.has(`note:${noteOfId(memoryId)}`));
+    this.use('read', read => read.keys.get(`note:${noteOfId(memoryId)}`));
   }
 
   /** A save named what it builds on. Each cite is a notePath or memory id a read returned, or a fact's subject. */
   cited(cites: readonly string[] | undefined): void {
     if (!cites?.length) return;
     const wanted = cites.slice(0, 20).map(cite => cite.trim()).filter(Boolean);
-    this.use('cite', read => wanted.some(cite => read.keys.has(`note:${noteOfId(cite)}`) || read.handles.has(`subject:${norm(cite)}`)));
+    this.use('cite', read => best(wanted.flatMap(cite => [read.keys.get(`note:${noteOfId(cite)}`), read.handles.get(`subject:${norm(cite)}`)])));
   }
 
   /** A fact was saved with a new value for a subject and predicate (a correction or an update). */
   updated(subject: string, predicate: string): void {
     const key = factItem(subject, predicate).key;
-    this.use('update', read => read.keys.has(key));
+    this.use('update', read => read.keys.get(key));
   }
 
-  private use(via: UseVia, matches: (read: TrackedRead) => boolean): void {
+  /** `rankIn` is the best position, in a read, of an item this use names; undefined when it names none of them. */
+  private use(via: UseVia, rankIn: (read: TrackedRead) => number | undefined): void {
     try {
       const at = this.now();
       this.prune(at);
       for (const read of this.reads) {
-        if (read.used || !matches(read)) continue;
+        if (read.used) continue;
+        const rank = rankIn(read);
+        if (rank === undefined) continue;
         read.used = true;
         this.emit({
           event: 'read_used',
@@ -172,6 +186,7 @@ export class ReadUsefulness {
           read: read.id,
           via,
           after_s: Math.max(0, Math.round((at - read.at) / 1000)),
+          rank,
         });
       }
     } catch {

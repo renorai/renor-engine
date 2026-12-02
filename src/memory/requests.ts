@@ -106,6 +106,8 @@ interface ListArgs {
   scope?: string;
   /** Only requests older than this one (a request id from whats_new or list_requests): the next page. */
   before?: string;
+  /** Leave out synthetic operational canary requests (whats_new's default), before the page cap and the count. */
+  excludeCanaries?: boolean;
 }
 
 function listWhere(args: ListArgs): { sql: string; params: string[]; caller: string } {
@@ -134,7 +136,8 @@ function listWhere(args: ListArgs): { sql: string; params: string[]; caller: str
     scopeSql = ` AND ${saved.sql}`;
     params.push(...saved.params);
   }
-  return { sql: `${sql}${scopeSql}`, params, caller };
+  const canarySql = args.excludeCanaries ? " AND question NOT LIKE '%synthetic canary%'" : '';
+  return { sql: `${sql}${scopeSql}${canarySql}`, params, caller };
 }
 
 /** An answer is for the agent who asked and the one who answered; anyone else sees that it was answered, not what. */

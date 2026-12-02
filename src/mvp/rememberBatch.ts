@@ -2,7 +2,8 @@
  * remember: several statements in one call (#2257).
  *
  * `statements` is an optional array (up to MAX_BATCH_STATEMENTS items) of the same per-save fields `remember` takes
- * (statement, subject, predicate, object, replaces); scope, source, timezone and cites on the call apply to every item.
+ * (statement, subject, predicate, object, replaces); scope, source, timezone and cites on the call apply to every item, and a
+ * call that also sends subject, predicate, object or replaces is refused, since one value would reach every item (#2517).
  * Each item is saved on its own, in order, and listed in `results` with its position (`item`), so one refused item (a secret, a bad
  * `replaces`) does not undo the others. A call without `statements` is handled exactly as before.
  *

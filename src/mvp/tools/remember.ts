@@ -13,6 +13,7 @@ import { blankStatementFilled, statementSchema, omittedWhenBlank, TIMEZONE_ARG, 
 import { BATCH_STATEMENT_PLACEHOLDER, MAX_BATCH_STATEMENTS, batchStatementsSchema } from '../rememberBatch.js';
 import { singleSaveEnabled } from '../contextProfile.js';
 import { layeredScopeEnabled, recordSaveOrigin } from '../layeredScope.js';
+import { ledgerNudges, saveLooksLikeSendLedger } from '../ledgerNudge.js';
 import type { ToolContext } from './setup.js';
 
 type SaveArgs = {
@@ -94,7 +95,12 @@ export function registerRememberTool(ctx: ToolContext): void {
       // A blank statement with a full subject/predicate/object (what a small model sends when it fills only the fact fields) is
       // filled from them, so the save lands on the first try; RENOR_BLANK_STATEMENT=off restores the refusal.
       if (blankStatementFilled() && args.statement === '' && present === 3) {
-        args.statement = `${args.subject} ${args.predicate}: ${args.object}`.slice(0, MAX_STATEMENT_LENGTH);
+        // Cut to the limit without splitting a surrogate pair: a cut that would keep only the first half of an astral character
+        // (an emoji) drops that half, so a lone surrogate is never stored (#2524).
+        const filled = `${args.subject} ${args.predicate}: ${args.object}`;
+        let cut = filled.slice(0, MAX_STATEMENT_LENGTH);
+        if (filled.length > MAX_STATEMENT_LENGTH && /[\uD800-\uDBFF]$/.test(cut) && /^[\uDC00-\uDFFF]/.test(filled.slice(MAX_STATEMENT_LENGTH))) cut = cut.slice(0, -1);
+        args.statement = cut;
       }
       if (args.statement === '') {
         throw refusal('invalid_argument', 'remember needs `statement`: the thing to remember, in plain words (or subject, predicate and object together)');
@@ -215,6 +221,16 @@ export function registerRememberTool(ctx: ToolContext): void {
           if (hit) {
             await retireFact(db, config.memoryDir, config.ledgerRelPath, `fact:${hit.eventId}`, source ?? 'mcp:remember');
             factRetired = { factRetired: { id: `fact:${hit.eventId}`, subject: hit.subject, predicate: hit.predicate, object: hit.object } };
+            // A value saved twice in other words is two saves; retiring the newest reopens the older one (reviveIdenticalPredecessor).
+            // A correction is about the value, so retire each reopened save of that same value too (each is its own retire event). Bounded.
+            const alsoRetired: string[] = [];
+            for (let i = 0; i < 20; i++) {
+              const again = matchFeedbackFact(db, args.statement, args.scope);
+              if (!again || again.subject !== hit.subject || again.predicate !== hit.predicate || again.object !== hit.object) break;
+              await retireFact(db, config.memoryDir, config.ledgerRelPath, `fact:${again.eventId}`, source ?? 'mcp:remember');
+              alsoRetired.push(`fact:${again.eventId}`);
+            }
+            if (alsoRetired.length > 0) (factRetired.factRetired as Record<string, unknown>).alsoRetired = alsoRetired;
           }
         } catch { /* advisory: the note is saved either way */ }
       }
@@ -236,17 +252,32 @@ export function registerRememberTool(ctx: ToolContext): void {
         ...(await indexSavedNote(db, config, engine, digests, note.file)),
       });
     };
+    // The ledger nudge (ledgerNudge.ts): one advisory line on a receipt whose save reads like a send or message-ID ledger row,
+    // asked only after the save landed, so it never blocks or changes one.
+    const ledgerNudge = (saves: { statement: string; predicate?: string }[]): Record<string, string> => {
+      const nudge = ledgerNudges.check(agentOf(extra, config), saves.some(saveLooksLikeSendLedger));
+      return nudge ? { ledgerNudge: nudge } : {};
+    };
     try {
-      if (args.statements === undefined) return jsonResult(await saveOne(args, extra));
+      if (args.statements === undefined) {
+        const receipt = await saveOne(args, extra);
+        return jsonResult({ ...receipt, ...ledgerNudge([args]) });
+      }
       if (args.statement !== BATCH_STATEMENT_PLACEHOLDER) {
         throw refusal('invalid_argument', 'remember takes `statement` or `statements`, not both');
       }
+      // Only scope, source, timezone and cites apply to every item; a per-save field on the call would reach all of them (#2517).
+      const perItem = (['subject', 'predicate', 'object', 'replaces'] as const).filter(field => args[field] !== undefined);
+      if (perItem.length > 0) {
+        throw refusal('invalid_argument', `remember with \`statements\` takes ${perItem.map(f => `\`${f}\``).join(', ')} on each item, not on the call`);
+      }
+      const { scope, source, timezone, cites } = args;
       // Each item is saved on its own, in order, so a later item sees an earlier one (a duplicate is a no change); the secret guard
       // and every other refusal run inside saveOne, so an item that is refused is named by its `item` position and the rest still save.
       const results: Record<string, unknown>[] = [];
       for (const [index, item] of args.statements.entries()) {
         try {
-          const one = await saveOne({ ...args, ...item, statements: undefined }, extra);
+          const one = await saveOne({ ...item, scope, source, timezone, cites }, extra);
           results.push({ item: index, ...one });
         } catch (err) {
           const failed = toolError(oneLineHint(err));
@@ -255,7 +286,8 @@ export function registerRememberTool(ctx: ToolContext): void {
         }
       }
       const saved = results.filter(r => r.ok !== false).length;
-      return jsonResult({ ok: saved === results.length, mode: 'batch', statement: `${results.length} statements`, saved, refused: results.length - saved, results });
+      const landed = args.statements.filter((_, index) => results[index].ok !== false);
+      return jsonResult({ ok: saved === results.length, mode: 'batch', statement: `${results.length} statements`, saved, refused: results.length - saved, results, ...ledgerNudge(landed) });
     } catch (err) {
       return toolError(oneLineHint(err));
     }

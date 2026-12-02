@@ -31,11 +31,10 @@ describe('VertexEmbeddingProvider with a budget', () => {
 
   it('retries inside the budget when the wait fits, and succeeds when the service recovers', async () => {
     const vertex = await provider({ waitMs: () => 50 });
-    stub!.mode = 'throttle';
-    setTimeout(() => { stub!.mode = 'ok'; }, 120);
+    stub!.throttleNext(2); // two refusals, then the service recovers: ordered by requests, not by a timer racing the token exchange
     const vector = await vertex.embedQuery('q', { budgetMs: 5_000 });
     expect(vector).toHaveLength(768);
-    expect(stub!.counts.requests).toBeGreaterThan(1);
+    expect(stub!.counts.requests).toBe(3);
     expect(stub!.taskTypes).toEqual(['RETRIEVAL_QUERY']);
   });
 
@@ -63,11 +62,10 @@ describe('VertexEmbeddingProvider with a budget', () => {
 describe('VertexEmbeddingProvider without a budget', () => {
   it('keeps retrying through a refusal and returns the vectors once the service recovers', async () => {
     const vertex = await provider({ waitMs: () => 40 });
-    stub!.mode = 'throttle';
-    setTimeout(() => { stub!.mode = 'ok'; }, 200);
+    stub!.throttleNext(3); // three refusals, then the service recovers
     const vectors = await vertex.embed(['a', 'b']);
     expect(vectors).toHaveLength(2);
-    expect(stub!.counts.requests).toBeGreaterThan(2);
+    expect(stub!.counts.requests).toBe(4);
   });
 
   it('gives up after its attempts with the same words as before, as an unavailable service', async () => {

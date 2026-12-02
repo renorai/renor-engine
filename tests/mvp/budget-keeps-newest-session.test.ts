@@ -58,6 +58,20 @@ const label = (m: AgentContextMemory): string => {
   return `${path.basename(m.notePath, '.md')}${section ? `#${section.toLowerCase()}` : ''}`;
 };
 
+/**
+ * The workspace's index, in its temp dir, with no fsync. A fresh WAL index keeps synchronous = FULL, so the migrations and the
+ * index pass made about 60 fsyncs per workspace; on a gate box whose disk other gates were writing, that wait alone ran a
+ * workspace test past the 5 s timeout (#2473: with 100 ms per fsync every workspace test here times out). Nothing in this
+ * file is about durability, and the index is deleted after the test.
+ */
+function throwawayIndex(root: string) {
+  const db = openDb(path.join(root, 'index.db'));
+  cleanups.push(() => { db.close(); });
+  db.pragma('synchronous = OFF');
+  runMigrations(db);
+  return db;
+}
+
 async function workspace(notes: typeof NOTES = NOTES, armed = false) {
   process.env.RENOR_SESSION_EXPAND = '0';
   if (armed) delete process.env.RENOR_CONTEXT_RELEVANCE;
@@ -68,9 +82,7 @@ async function workspace(notes: typeof NOTES = NOTES, armed = false) {
   const memoryDir = path.join(root, 'memory');
   fs.mkdirSync(memoryDir);
   for (const [name, date, text] of notes) fs.writeFileSync(path.join(memoryDir, `${name}.md`), `---\ndate: ${date}\n---\n# ${name}\n\n${text}\n`);
-  const db = openDb(path.join(root, 'index.db'));
-  cleanups.push(() => { db.close(); });
-  runMigrations(db);
+  const db = throwawayIndex(root);
   const provider = new EvalHashEmbeddingProvider();
   const vectorIndex = new VectorIndex(db, provider.dimensions);
   vectorIndex.initTable();
@@ -253,9 +265,7 @@ async function statementWorkspace() {
   const memoryDir = path.join(root, 'memory');
   fs.mkdirSync(memoryDir);
   for (const [name, date, text] of STATEMENT_NOTES) fs.writeFileSync(path.join(memoryDir, `${name}.md`), `---\ndate: ${date}\n---\n# ${name}\n\n${text}\n`);
-  const db = openDb(path.join(root, 'index.db'));
-  cleanups.push(() => { db.close(); });
-  runMigrations(db);
+  const db = throwawayIndex(root);
   const provider = new EvalHashEmbeddingProvider();
   const vectorIndex = new VectorIndex(db, provider.dimensions);
   vectorIndex.initTable();

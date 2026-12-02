@@ -52,3 +52,25 @@ describe('speaker stubs across scripts', () => {
     expect(isSpeakerStub('李雷：他搬家了')).toBe(false);
   });
 });
+
+/**
+ * #2510: the heading strip matched `^#{1,6}\s+.*$`, and `\s+` crosses a newline, so an empty heading marker (`#` or `##`
+ * alone on a line, common in pasted or templated notes) swallowed the next line. A chunk with real answer text then read
+ * as empty: a stub, buried and filtered out of get_context / search_memory with no error.
+ */
+describe('an empty heading marker line', () => {
+  it('does not swallow the content line under it', () => {
+    expect(contentfulText('##\nreal text')).toBe('real text');
+    expect(isSpeakerStub('##\nreal text')).toBe(false);
+    expect(contentfulText('##\nThe answer is forty-two and that is all.')).toBe('The answer is forty-two and that is all.');
+    expect(isSpeakerStub('#\nThe answer is forty-two and that is all.')).toBe(false);
+    expect(contentfulText('###   \nreal text')).toBe('real text');
+  });
+
+  it('is itself structure, and a real heading line still is', () => {
+    expect(contentfulText('##')).toBe('');
+    expect(isSpeakerStub('#\n')).toBe(true);
+    expect(contentfulText('## Section\nreal text')).toBe('real text');
+    expect(contentfulText('#hashtag stays')).toBe('#hashtag stays');
+  });
+});

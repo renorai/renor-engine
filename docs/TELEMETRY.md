@@ -422,7 +422,7 @@ Once per active day (`heartbeat/1`), after the day is over:
 | `heartbeat/1.client_version` | the client's `clientInfo.version` when it is shaped like a version, cut to major.minor (`1.0.42` is sent as `1.0`, `v2.3` as `2.3`), else null |
 | `heartbeat/1.embedding` | the embedding mode: `none`, `local`, `openai`, `vertex` or `other`; null when not known |
 | `heartbeat/1.model` | the embedding model, when it is a public model on Renor's list (`provider:model:dims`), else null |
-| `heartbeat/1.reranker` | `off`, or `query-words` when `RENOR_RERANK_TOP_N` is on; null when not known |
+| `heartbeat/1.reranker` | `off`; null when not known |
 | `heartbeat/1.index` | `keyword` (full text only) or `hybrid` (full text and vectors); null when not known |
 | `heartbeat/1.memories_bucket` | notes plus current facts in the store, as a count bucket, or null |
 | `heartbeat/1.notes_bucket` | notes in the store, as a count bucket, or null |

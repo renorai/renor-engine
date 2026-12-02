@@ -4,15 +4,12 @@ import { encodeTokens } from '../indexer/tokenizer';
 import { escapeInvisibleControls } from './sanitize';
 import { labelMemoryText } from './hiddenSpans';
 import { currentRankingTrace } from '../retrieval/rankingTrace';
-import { contextExpandEnabled, expansionMatch, expansionTerms, isExpansion, markExpansion } from './contextExpand';
 import { FTS_STOP_WORDS, keywordDefaultsOff, keywordOrAll, keywordOrMatch } from '../retrieval/keyword';
-import { withHitDates } from './hitDates';
 import { engineSearchMemory, engineSearchText, type Engine } from './engine';
 import { leadingSummaryHits } from '../digests/digests';
 import { normalizeScope, savedScopeMatches } from './scope';
 import { contextDistinctEnabled, distinctMemories } from './contextDistinct';
 import { nameAwareRecallEnabled, nameAwareMemories, NOTHING_SAVED_NEXT } from './contextNameAware';
-import { contextNewerFirstEnabled, newerFirstMemories } from './contextNewerFirst';
 import { contextScopeFirstEnabled, projectSlugOf, scopeFirstMemories } from './contextScopeFirst';
 import { adaptiveDepthRules, shortPageDrops } from './contextAdaptiveDepth';
 import { claimsReservedEntrySource, eventMarker, factAuthorsByEvent, factScopesByEvent } from './factMarkers';
@@ -76,6 +73,8 @@ export interface AgentContextOptions {
   reader?: string;
   /** Explicit request for superseded ledger events (labelled); never inferred from the query text. */
   includeHistory?: boolean;
+  /** Explicit audit request for agent-authored standing rules that the user has not approved. */
+  includePendingRules?: boolean;
   evidence?: { options: EvidenceToolOptions; extractor: EvidenceExtractor | null };
   /** Relative ledger path for fact provenance (LANE 3). */
   ledgerRelPath?: string;
@@ -146,8 +145,6 @@ export interface AgentContextMemory {
    * told them apart (adv report renor-adv-inj6b-1012, F3). Absent on every other memory.
    */
   origin?: 'import';
-  /** `true` on a memory a newer, near-identical memory on the same page follows from (RENOR_CONTEXT_NEWER_FIRST, off by default). */
-  earlier?: true;
 }
 
 export { FTS_STOP_WORDS } from '../retrieval/keyword';
@@ -423,7 +420,7 @@ export function capFactObject(object: string, maxTokens: number): string {
       high = mid - 1;
     }
   }
-  return (best || (object.slice(0, Math.max(1, budget * 3)) + '…')) + TRUNCATION_MARKER;
+  return (best || cutByCodePoints(object, budget)) + TRUNCATION_MARKER;
 }
 
 /** Whether a listed fact's object is `value`, or the prefix of it the lane cut (a cut object carries TRUNCATION_MARKER). */
@@ -435,6 +432,25 @@ export { keywordOrAll, keywordOrMatch } from '../retrieval/keyword';
 /** H12 (default on; =0 restores legacy): search_text falls back to an OR over the words when the exact phrase is empty. */
 export function searchTextFallbackEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return !keywordDefaultsOff(env) && (env.RENOR_SEARCH_TEXT_FALLBACK ?? '').trim() !== '0';
+}
+
+/** The longest prefix of `object`, by whole code points (a surrogate pair is never split), that with '…' fits `budget`
+ *  tokens; at least one code point. For an object the word cut cannot shorten (no whitespace: CJK, emoji, identifiers). */
+function cutByCodePoints(object: string, budget: number): string {
+  const points = Array.from(object);
+  let low = 2;
+  let high = points.length;
+  let best = 1;
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    if (replyTokens(points.slice(0, mid).join('') + '…') <= budget) {
+      best = mid;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return points.slice(0, best).join('') + '…';
 }
 
 export function keywordVariants(query: string): string[] {
@@ -1049,15 +1065,13 @@ interface Budgeted {
  * passed over. The list is laid out newest first, and a budget that kept the longest run of the layout cut the oldest matches
  * first however close they were: retrieval ablations, 2026-10-06 (docs/evals/results/CUT-BY-SCORE-20261007.md, which also reads what the cut by score trades away).
  */
-export function matchBudgetOrder(memories: ReadonlyArray<AgentContextMemory>, serviceQuery?: string, fuse: boolean = contextRankFusionEnabled()): number[] {
+export function matchBudgetOrder(memories: ReadonlyArray<AgentContextMemory>): number[] {
   const leading = leadingSummaryHits(memories);
   const lead: number[] = [];
   const scored: number[] = [];
   const found: number[] = [];
-  const expanded: number[] = []; // RENOR_CONTEXT_EXPAND hits: budgeted after every direct match
   memories.forEach((memory, i) => {
     if (memory.reason === SESSION_EXPAND_REASON) return;
-    if (isExpansion(memory)) { expanded.push(i); return; }
     if (i < leading) lead.push(i);
     else if (memory.reason.split('+').every(reason => WORD_MATCH_REASONS.includes(reason))) found.push(i);
     else scored.push(i);
@@ -1065,87 +1079,11 @@ export function matchBudgetOrder(memories: ReadonlyArray<AgentContextMemory>, se
   // A score that is not a number ranks last among the scored matches, never first: it cannot displace a match.
   const score = (i: number): number => (Number.isFinite(memories[i].score) ? memories[i].score! : Number.NEGATIVE_INFINITY);
   scored.sort((a, b) => score(b) - score(a) || a - b);
-  // RENOR_CONTEXT_RANK_FUSION (opt-in): the keyword matches and the scored ones are merged by reciprocal rank
-  // fusion, so a memory either search ranks near the top is spent on early; off, every keyword match follows every scored one.
-  const fused = fuse && found.length > 0 ? fuseByRank(scored, found) : undefined;
-  // RENOR_SERVICE_NOTE_FIRST: a match that names the service or project the question names (a "Decision for <service>" note)
-  // goes before the generic matches; the order inside each group is the score order above.
-  if (serviceQuery !== undefined) {
-    const names = serviceNames(serviceQuery);
-    if (names.length > 0) {
-      const named = (i: number): boolean => {
-        const head = `${memories[i].headingPath ?? ''}\n${String(memories[i].text).slice(0, 200)}`.toLowerCase();
-        return names.some(name => head.includes(name));
-      };
-      if (fused) return [...lead, ...fused.filter(named), ...fused.filter(i => !named(i)), ...expanded];
-      return [...lead, ...scored.filter(named), ...scored.filter(i => !named(i)), ...found, ...expanded];
-    }
-  }
-  return fused ? [...lead, ...fused, ...expanded] : [...lead, ...scored, ...found, ...expanded];
+  return [...lead, ...scored, ...found];
 }
 
-export const CONTEXT_RANK_FUSION_FLAG = 'RENOR_CONTEXT_RANK_FUSION';
-
-/**
- * get_context's rank fusion of keyword and scored matches (RENOR_CONTEXT_RANK_FUSION): off until RenorBench and the agent-tasks
- * lab are measured on it (issue #1964: "measure before asking for the default"); unset restores the former order, fetch size
- * and undated keyword matches, byte for byte.
- */
-export function contextRankFusionEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const raw = (env[CONTEXT_RANK_FUSION_FLAG] ?? '').trim().toLowerCase();
-  return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
-}
-
-/**
- * get_context's budget skip (RENOR_BUDGET_SKIP, issue #2012): off, a match that does not fit in what is left ends the run of
- * matches, so one long match early in the order loses the smaller ones behind it. On, it is skipped and the run goes on, until
- * BUDGET_SKIP_LIMIT matches in a row did not fit or what is left is under BUDGET_SKIP_MIN_ROOM tokens. A skipped match among the
- * first BUDGET_SKIP_TOP of the order is listed in a short form (its first sentence, with the marker that says how to read the
- * rest) when that fits. Unset restores the former reply byte for byte. Off until measured: the default flip is a separate step.
- */
-const BUDGET_SKIP_FLAG = 'RENOR_BUDGET_SKIP';
-export const BUDGET_SKIP_LIMIT = 10;
-export const BUDGET_SKIP_MIN_ROOM = 12;
-export const BUDGET_SKIP_TOP = 5;
-const BUDGET_SKIP_SHORT_TOKENS = 40;
-export function budgetSkipEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const raw = (env[BUDGET_SKIP_FLAG] ?? '').trim().toLowerCase();
-  return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
-}
-/** A short form made by the budget skip, mapped to the match it was cut from. */
-const shortFormOf = new WeakMap<AgentContextMemory, AgentContextMemory>();
-const shortForm = (memory: AgentContextMemory): AgentContextMemory => {
-  const first = memory.text.match(/^[\s\S]*?[.!?](?=\s|$)/)?.[0] ?? memory.text;
-  const cut: AgentContextMemory = { ...memory, text: capFactObject(first, BUDGET_SKIP_SHORT_TOKENS) };
-  shortFormOf.set(cut, memory);
-  return cut;
-};
-
-/** How many keyword hits get_context fetches per query variant: 6 before rank fusion, enough to reach a rank-20 match with it. */
+/** How many keyword hits get_context fetches per query variant. */
 const KEYWORD_FETCH = 6;
-const KEYWORD_FETCH_FUSED = 25;
-const RRF_K = 60;
-
-/** Reciprocal rank fusion of two ranked lists of positions: best fused score first; on a tie the scored match goes first, then list order. */
-function fuseByRank(scored: number[], found: number[]): number[] {
-  const entries: Array<{ i: number; fusedScore: number; lane: number }> = [];
-  scored.forEach((i, r) => entries.push({ i, fusedScore: 1 / (RRF_K + r + 1), lane: 0 }));
-  found.forEach((i, r) => entries.push({ i, fusedScore: 1 / (RRF_K + r + 1), lane: 1 }));
-  return entries.sort((a, b) => b.fusedScore - a.fusedScore || a.lane - b.lane).map(e => e.i);
-}
-
-export const SERVICE_NOTE_FIRST_FLAG = 'RENOR_SERVICE_NOTE_FIRST';
-
-/** The service-name ordering of the budget (RENOR_SERVICE_NOTE_FIRST): off by default, and the order is then what it always was. */
-export function serviceNoteFirstEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const raw = (env[SERVICE_NOTE_FIRST_FLAG] ?? '').trim().toLowerCase();
-  return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
-}
-
-/** The service or project names in a question: identifiers joined by - _ or . (invoice-service, auth-proxy), lower case. */
-export function serviceNames(query: string): string[] {
-  return [...new Set((query.toLowerCase().match(/[a-z0-9]+(?:[-_.][a-z0-9]+)+/g) ?? []).filter(name => /[a-z]{3}/.test(name)))];
-}
 
 /**
  * The newest match above the relevance bar, as a position in `memories` (-1 when there is none): the match a cut by score
@@ -1367,8 +1305,6 @@ export interface BudgetPlan {
   sessionStatements?: ReadonlyArray<Item>;
   /** How much of the question a piece says (`statementRelevance`): ranks the reserved session's pieces and decides whether `keep` comes first. */
   relevance?: (item: Item) => number;
-  /** The question, when RENOR_SERVICE_NOTE_FIRST is on: a match naming the service in it is taken first. */
-  serviceQuery?: string;
 }
 
 export function applyBudget(
@@ -1405,7 +1341,7 @@ function budgetWith(
   memoryEvents: ReadonlyArray<readonly string[]>,
   allowance: number,
   cost: (item: Item) => number,
-  { keep, closest, recent, mates = [], sessionStatements = [], relevance, serviceQuery }: BudgetPlan = {},
+  { keep, closest, recent, mates = [], sessionStatements = [], relevance }: BudgetPlan = {},
   ordered = false,
 ): Budgeted {
   const added = (memory: number): boolean => memories[memory].reason === SESSION_EXPAND_REASON;
@@ -1420,7 +1356,6 @@ function budgetWith(
   };
   const listed = new Set<string>();
   const kept = new Set<number>(); // the memories listed, by position
-  const shortForms = new Map<number, AgentContextMemory>(); // RENOR_BUDGET_SKIP: a top match listed in its short form
   const repeats = (memory: number): boolean => memoryEvents[memory].length > 0 && memoryEvents[memory].every(id => listed.has(id));
   // A fact the reply lists: a memory that is its event is not listed again, and gives its room back.
   const list = (event: string | null) => {
@@ -1429,8 +1364,7 @@ function budgetWith(
     for (const memory of kept) {
       if (repeats(memory)) {
         kept.delete(memory);
-        used -= cost(shortForms.get(memory) ?? memories[memory]);
-        shortForms.delete(memory);
+        used -= cost(memories[memory]);
       }
     }
   };
@@ -1513,35 +1447,17 @@ function budgetWith(
   // fits the allowance is never passed over: while nothing is passed over, a later match that does not fit ends the run, so a
   // budget that holds the top match keeps the best matches (cut by score), not the next ones that happen to be small. The top
   // match is passed over only when it can never fit: a reply cut back from over budget must not swap it for a smaller one.
-  // RENOR_CONTEXT_EXPAND hits are budgeted last of all (below, after the facts and the closest fact have their room): the
-  // match order already puts them after every direct match, but a direct fact must not lose its room to one either.
-  const ranked = matchBudgetOrder(memories, serviceQuery).filter(i => !isExpansion(memories[i]));
+  const ranked = matchBudgetOrder(memories);
   const topMatch = ranked.find(i => !repeats(i) && !kept.has(i));
   let passedOver = false;
-  const skipping = budgetSkipEnabled();
-  let skipped = 0; // matches in a row that did not fit (RENOR_BUDGET_SKIP)
-  let place = 0;
   for (const i of ranked) {
     if (repeats(i) || kept.has(i)) continue;
-    place++;
     if (fits(memories[i], allowance)) {
       kept.add(i);
-      skipped = 0;
       continue;
     }
     if (i === topMatch && cost(memories[i]) > allowance) passedOver = true;
-    else if (skipping) {
-      if (place <= BUDGET_SKIP_TOP) {
-        const short = shortForm(memories[i]);
-        if (fits(short, allowance)) {
-          kept.add(i);
-          shortForms.set(i, short);
-          skipped = 0;
-          continue;
-        }
-      }
-      if (++skipped >= BUDGET_SKIP_LIMIT || allowance - used < BUDGET_SKIP_MIN_ROOM) break;
-    } else if (!passedOver) break;
+    else if (!passedOver) break;
   }
   while (keptFacts < top.length && fits(top[keptFacts], allowance)) list(factEvents[keptFacts++]);
   // What the expansion added takes what the facts and the matches left, in the order it was laid out.
@@ -1555,17 +1471,11 @@ function budgetWith(
     shownFacts.push(closest.fact);
     list(closest.event);
   }
-  // What the extra keyword search added takes what the direct matches, the facts and the closest fact left, in rank order.
-  for (const i of matchBudgetOrder(memories, serviceQuery)) {
-    if (!isExpansion(memories[i]) || repeats(i) || kept.has(i)) continue;
-    if (!fits(memories[i], allowance)) break;
-    kept.add(i);
-  }
   const shown = [...kept].sort((a, b) => a - b);
   return {
     facts: shownFacts,
-    memories: shown.map(i => shortForms.get(i) ?? memories[i]),
-    truncated: topFactCut || shortForms.size > 0 || shownFacts.length < top.length + (closest === undefined ? 0 : 1) || memories.some((_, i) => !added(i) && !kept.has(i) && !repeats(i)),
+    memories: shown.map(i => memories[i]),
+    truncated: topFactCut || shownFacts.length < top.length + (closest === undefined ? 0 : 1) || memories.some((_, i) => !added(i) && !kept.has(i) && !repeats(i)),
     tokens: used,
     listed,
   };
@@ -1673,7 +1583,7 @@ export async function buildAgentContext(
   const maxTokens = Math.min(Math.max(options.maxTokens ?? defaultContextMaxTokens(env), 128), replyCeiling(env));
   // Off performs no lookup and changes no reply byte. On, failure is deliberately fail-open: pinned rules are additive.
   let pinnedRules: ReturnType<typeof loadPinnedRules> = { rules: [], pendingRules: [], eventIds: new Set(), tokens: 0 };
-  try { pinnedRules = loadPinnedRules(db, scopeNorm, options.reader, options.env ?? process.env, maxTokens); } catch { /* omit the field */ }
+  try { pinnedRules = loadPinnedRules(db, scopeNorm, options.reader, options.env ?? process.env, maxTokens, options.includePendingRules === true); } catch { /* omit the field */ }
 
   let rankedBy: HitOrder | undefined;
   const memories: AgentContextMemory[] = [];
@@ -1721,39 +1631,19 @@ export async function buildAgentContext(
 
     // The variants find the same chunks of the ledger: each chunk is parsed once for this read.
     const ledgerRecords: LedgerRecordCache = new Map();
-    const keywordAdded: AgentContextMemory[] = [];
     inReadSnapshot(db, () => {
       const orAll = keywordOrAll();
-      const fetch = contextRankFusionEnabled() ? KEYWORD_FETCH_FUSED : KEYWORD_FETCH;
+      const fetch = KEYWORD_FETCH;
       for (const variant of orAll ? [query.trim()] : keywordVariants(query)) {
         const keyword = engineSearchText(db, memoryDir, variant, fetch, scopeNorm, options.includeHistory === true, options.ledgerRelPath, ledgerRecords, orAll ? keywordOrMatch(query) : undefined, false, observationScope);
         keywordAvailable = keywordAvailable || keyword.ok;
         if (!keyword.ok) { keywordFailed = true; continue; }
         for (const hit of keyword.results) {
           const normalized = normalizeMemory(hit, 'fts', options.reader);
-          if (normalized) { memories.push(normalized); keywordAdded.push(normalized); }
-        }
-      }
-      // RENOR_CONTEXT_EXPAND (off by default, #2004): one more keyword search with the question plus the distinctive words of the
-      // best matches; its hits are appended after every direct hit, so they never displace one.
-      if (contextExpandEnabled(options.env ?? process.env) && keywordAvailable && memories.length > 0) {
-        const terms = expansionTerms(query, memories.map(m => m.text));
-        const match = terms.length > 0 ? expansionMatch(query, terms) : '';
-        if (match) {
-          // The expanded vocabulary is the search's query too: a ledger event is kept only if it says one of the query's words.
-          const extra = engineSearchText(db, memoryDir, [query, ...terms].join(' '), fetch, scopeNorm, options.includeHistory === true, options.ledgerRelPath, ledgerRecords, match, false, observationScope);
-          if (extra.ok) for (const hit of extra.results) {
-            const normalized = normalizeMemory(hit, 'fts', options.reader);
-            if (normalized) { markExpansion(normalized); memories.push(normalized); keywordAdded.push(normalized); }
-          }
+          if (normalized) memories.push(normalized);
         }
       }
     });
-    // A keyword match carries its date like a semantic one (search_text does): the day its entry or note was written.
-    if (contextRankFusionEnabled() && keywordAdded.length > 0) {
-      const dated = await withHitDates(db, memoryDir, keywordAdded);
-      dated.forEach((item, k) => { if (item.session_date !== keywordAdded[k].session_date) keywordAdded[k].session_date = item.session_date; });
-    }
     if (keywordFailed && !keywordAvailable) {
       degraded.push('keyword');
       const semanticNotice = KEYWORD_STILL_ANSWERS.reduce((text, [claim, instead]) => text.replace(claim, instead), notice ?? '');
@@ -1790,14 +1680,11 @@ export async function buildAgentContext(
   if (nameAware?.nothingSaved) notice = `${notice ? `${notice} ` : ''}Nothing saved about ${nameAware.nothingSaved}. ${NOTHING_SAVED_NEXT}`;
   // RENOR_CONTEXT_DISTINCT (off by default): a memory that repeats the reply's facts or another memory is not listed.
   const distinct = contextDistinctEnabled(options.env) ? distinctMemories(deduplicated, facts, isLedger) : deduplicated;
-  // RENOR_CONTEXT_NEWER_FIRST (off by default): of two near-identical notes, the newer is listed first and the older is tagged `earlier`.
-  const newerFirst = contextNewerFirstEnabled(options.env);
-  const newerOrdered = newerFirst ? newerFirstMemories(distinct) : distinct;
   // RENOR_CONTEXT_SCOPE_FIRST (on by default; 0 restores the old order): this project's memories first, another project's tagged and last.
   const scopeProject = projectSlugOf(options.scope ?? options.connectionScope);
   const merged = contextScopeFirstEnabled(options.env)
-    ? scopeFirstMemories(newerOrdered, scopeProject, ledgerSavedScope(db, newerOrdered, isLedger, scopeProject))
-    : newerOrdered;
+    ? scopeFirstMemories(distinct, scopeProject, ledgerSavedScope(db, distinct, isLedger, scopeProject))
+    : distinct;
   // A correction takes the best score of the memories it corrects and is cut to a share of the budget (`bindCorrections`), and
   // the reply keeps them in pairs: a replaced memory is never listed without its correction, nor before it, whatever the
   // budget cut and however the layout sorts (`pinToCorrections`, and `pinned` below). Awaited only when the workspace has a
@@ -1875,10 +1762,7 @@ export async function buildAgentContext(
   // the raw text (isTopHit), and before the budget, which counts what the reply will carry.
   // A ledger event that is a saved fact says who saved it, as get_context's facts do: its author is read from the fact.
   const eventAuthors = factAuthorsByEvent(db, deduped.flatMap(memory => (isLedger(memory.notePath) ? ledgerEventIds(memory) : [])));
-  const candidateMemories = deduped.map(memory => {
-    const candidate = candidateOf(memory);
-    return isExpansion(memory) ? markExpansion(candidate) : candidate; // normalizeMemory rebuilds a ledger item: carry the marker over
-  });
+  const candidateMemories = deduped.map(candidateOf);
   function candidateOf(memory: AgentContextMemory): AgentContextMemory {
     if (!isLedger(memory.notePath)) return labelMemoryText({ ...memory, ...authorityField(authorityOfChunk(memory.notePath, memory.text), options.env) });
     const plain = normalizeMemory({ ...memory, notePath: '', headingPath: '' }, memory.reason)!;
@@ -2052,7 +1936,7 @@ export async function buildAgentContext(
       retrieval,
       facts: kept.facts,
       ...(pinnedRules.rules.length > 0 ? { pinned_rules_note: ruleApprovalsEnabled(options.env ?? process.env) ? APPROVED_RULES_NOTE : PINNED_RULES_NOTE, pinned_rules: pinnedRules.rules } : {}),
-      ...(pinnedRules.pendingRules.length > 0 ? { pending_rule_notes: pinnedRules.pendingRules } : {}),
+      ...(options.includePendingRules === true && pinnedRules.pendingRules.length > 0 ? { pending_rule_notes: pinnedRules.pendingRules } : {}),
       // The order of the semantic memories (keyword matches, reason "fts" or "note-identity", follow them). Named
       // right above the list it describes: memories[0] is the newest match under "session_date", not the best one.
       ...(rankedBy ? { rankedBy } : {}),
@@ -2163,9 +2047,8 @@ export async function buildAgentContext(
   const statements = candidateMemories.filter((_, i) => statement(i)).map(memoryWithProvenance);
   // The facts are cut from their end and the matches by score, but the match the verdict reports takes its room first when
   // that would not list it, and so does the newest match above the relevance bar (`recent`) when it fits.
-  const serviceNoteFirst = serviceNoteFirstEnabled(options.env ?? process.env);
   const budget = (allowance: number): Budgeted => {
-    const place = (keep?: Item) => pinned(applyBudget(candidateFacts, factEvents, itemMemories, itemEvents, allowance, cost, { keep, closest: missed, recent, mates, sessionStatements, ...(serviceNoteFirst ? { serviceQuery: query } : {}), relevance: item => ('text' in item ? statementRelevance(item.text, query) : 0) }), allowance);
+    const place = (keep?: Item) => pinned(applyBudget(candidateFacts, factEvents, itemMemories, itemEvents, allowance, cost, { keep, closest: missed, recent, mates, sessionStatements, relevance: item => ('text' in item ? statementRelevance(item.text, query) : 0) }), allowance);
     const plain = place();
     return match !== undefined && !holds(plain) ? place(match) : plain;
   };
@@ -2177,7 +2060,7 @@ export async function buildAgentContext(
     let tokens = kept.tokens;
     let truncated = kept.truncated;
     for (const memory of kept.memories) {
-      const correction = correctionOf.get(shortFormOf.get(memory) ?? memory);
+      const correction = correctionOf.get(memory);
       if (correction === undefined || memories.includes(correction)) continue;
       if (tokens + cost(correction) <= allowance) {
         memories = [...memories, correction];
@@ -2189,7 +2072,7 @@ export async function buildAgentContext(
       }
     }
     if (memories === kept.memories) return kept;
-    return { ...kept, memories: itemMemories.flatMap(memory => memories.filter(other => other === memory || shortFormOf.get(other) === memory)), tokens, truncated };
+    return { ...kept, memories: itemMemories.filter(memory => memories.includes(memory)), tokens, truncated };
   };
   // What the read-honesty lane adds in the room the items leave, measured whole, so it never costs the reply an item: its
   // contradictions that no listed fact brings (inside one scope, about a subject the query names), at their least and in
@@ -2288,8 +2171,6 @@ export async function buildAgentContext(
       ...keywords,
     ];
   }
-  // The layout above may have sorted a newer note after the older one it overlaps: the same rule, once more on the final list.
-  if (newerFirst) reply.memories = newerFirstMemories(reply.memories as AgentContextMemory[]);
   // Apply scope ordering again on the final list: the layout above sorts by score or date.
   if (contextScopeFirstEnabled(options.env)) reply.memories = scopeFirstMemories(reply.memories as AgentContextMemory[], projectSlugOf(options.scope ?? options.connectionScope));
   if (correctionOf.size > 0) pinToCorrections(reply, correctionOf);

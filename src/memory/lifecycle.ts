@@ -229,6 +229,21 @@ export class StaleExpectationError extends Error {
   }
 }
 
+/** A backdated write that would replace a newer current fact. Nothing was written. */
+export class TemporalConflictError extends Error {
+  readonly validFrom: string;
+  readonly currentValidFrom: string;
+  readonly currentEvent: string | null;
+
+  constructor(validFrom: string, currentValidFrom: string, currentEvent: string | null) {
+    super(`remember temporal conflict: validFrom ${validFrom} is earlier than the current fact (validFrom ${currentValidFrom}, event ${currentEvent ?? 'none'}). Read the current fact and retry with acknowledgeCurrentEvent set to that event only if replacing it is intentional. The ledger was not modified`);
+    this.name = 'TemporalConflictError';
+    this.validFrom = validFrom;
+    this.currentValidFrom = currentValidFrom;
+    this.currentEvent = currentEvent;
+  }
+}
+
 /** The received type, spelled the way JSON Schema spells it, for error messages. */
 function describeType(value: unknown): string {
   if (value === null) return 'null';
@@ -1467,6 +1482,15 @@ function settleRetirements(db: Database.Database, events: LedgerEvent[]): void {
 }
 
 /** Replay the ledger into facts. Idempotent by event id + digest. Throws on corruption. */
+/**
+ * Every table `renor-engine rebuild` empties before it replays the ledger: all the derived ones. `erased_facts` is kept
+ * on purpose, since it can hold what the ledger no longer does.
+ */
+export const REBUILD_CLEARED_TABLES = [
+  'fact_terms', 'fact_writers', 'fact_retirements', 'retired_facts',
+  'facts', 'relations', 'entities', 'chunks', 'notes', 'applied_ledger_events',
+] as const;
+
 export async function replayLedger(
   db: Database.Database, vaultPath: string, ledgerRelPath: string,
   options: { setTornTailAside?: boolean } = {},
@@ -1615,6 +1639,10 @@ export async function remember(db: Database.Database, vaultPath: string, ledgerR
   expectCurrentEvent?: string | null;
   /** Events whose values the write copies: each must still be a live current fact, else StaleExpectationError. Absent: no check. */
   expectLiveEvents?: string[];
+  /** When the claim became valid. Defaults to the write time. Backdated writes cannot silently replace newer truth. */
+  validFrom?: string;
+  /** The newer current event the caller has read and deliberately intends to replace. */
+  acknowledgeCurrentEvent?: string;
 }): Promise<MemoryReceipt> {
   return serializeLifecycleWrite(() => rememberCritical(db, vaultPath, ledgerRelPath, args));
 }
@@ -1734,6 +1762,8 @@ async function rememberCritical(db: Database.Database, vaultPath: string, ledger
   subject: string; predicate: string; object: string; source?: string; scope?: string; statement?: string; writer?: string;
   expectCurrentEvent?: string | null;
   expectLiveEvents?: string[];
+  validFrom?: string;
+  acknowledgeCurrentEvent?: string;
 }): Promise<MemoryReceipt> {
   // What is stored is the source's name, not what was sent (sourceName.ts): a path or a URL is cut down to what it ends in,
   // a long name is cut and control characters are dropped, before anything is judged, so the checks below and the secret
@@ -1745,7 +1775,7 @@ async function rememberCritical(db: Database.Database, vaultPath: string, ledger
   refuseUnstorableFields(args);
   // Only a save sends text to the opted-in workspace's second opinion (jevDecisionModel.ts); a restore re-checks text already stored.
   if (secretGuardEnabled()) await refuseSecrets(args, saveDecisionModel());
-  const at = new Date().toISOString();
+  let at = args.validFrom === undefined ? new Date().toISOString() : toCanonicalInstant(args.validFrom);
   const scope = normalizeScope(args.scope);
   // The source the event stores, and the writer the save is recorded under: the authenticated identity when the caller
   // passed one, else the source itself. The event names the writer only where it differs from the source.
@@ -1759,6 +1789,18 @@ async function rememberCritical(db: Database.Database, vaultPath: string, ledger
   const entityId = resolveLifecycleEntity(db, args.subject, at, false, { strict: true });
   // The current value of the scope's stream, whatever spelling of the scope it was saved with (streamCurrentFacts).
   const currents = entityId ? streamCurrentFacts(db, entityId, args.predicate, scope) : [];
+  const newest = currents[0];
+  // Only an explicit validFrom is judged here; a plain write keeps the existing clock check below.
+  if (args.validFrom !== undefined && Date.parse(at) > Date.now() + 5 * 60_000) throw new Error(`remember: validFrom ${at} is in the future`);
+  if (args.validFrom !== undefined && newest && at < newest.valid_from && args.acknowledgeCurrentEvent !== newest.event_id) {
+    log.warn('remember_temporal_conflict', { valid_from: at, current_valid_from: newest.valid_from });
+    throw new TemporalConflictError(at, newest.valid_from, newest.event_id);
+  }
+  // Once the caller has explicitly observed the newer event, replacing it is intentional. The successor cannot begin
+  // before the fact it closes (that would create a negative validity interval), so its effective start is bounded by
+  // the acknowledged fact's start. The caller-supplied earlier instant remains represented by the conflict-free history
+  // it just acknowledged rather than being allowed to rewrite that history.
+  if (args.validFrom !== undefined && newest && at < newest.valid_from) at = newest.valid_from;
   if (args.expectCurrentEvent !== undefined) {
     const held = currents.find(c => c.scope === scope) ?? currents[0];
     if ((held?.event_id ?? null) !== args.expectCurrentEvent) throw new StaleExpectationError(args.expectCurrentEvent, held?.event_id ?? null);

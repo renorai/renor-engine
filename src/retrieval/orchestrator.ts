@@ -8,7 +8,7 @@ import { inReadSnapshot } from '../db/readCache';
 import { listStatement, paddedList, prepareOnce } from '../db/statements';
 import { VectorIndex } from '../embeddings/vectorIndex';
 import { byScoreThenPlace, semanticSearch, type ChunkFilter, type ChunkScope, type RetrievalProbe } from './semantic';
-import { lookupEntity } from './entityLookup'; import { ENTITY_SIGNAL_BOOST, entitySignalEnabled, entitySignalNotes } from './entitySignal.js'; import { TYPE_ROUTER_BOOST, noteMemoryType, routeQueryType, typeRouterEnabled } from './typeRouter.js'; import { DERIVED_FIRST_BOOST, derivedFirstEnabled, isDerivedNote } from './derivedFirst.js';
+import { lookupEntity } from './entityLookup';
 import { factsFirstHits } from './factsFirst';
 import { isConversationShaped } from './conversationShape';
 import { CALIBRATED_BARS, embeddingModelKey } from '../mvp/contextRelevance';
@@ -16,9 +16,7 @@ import { keywordOrAll, keywordOrMatch, keywordSearch } from './keyword';
 import { quoteFtsQuery, shownPage } from './queryHelpers';
 import { keywordLedgerHits } from './ledgerPresentation';
 import { noteStage, noteDrop } from './explain.js';
-import {
-  NEAR_DUP_POOL, contentTerms, factBoostMatches, applyNearDupCap, queryRewriteEnabled, rerankTopN, resolveNearDupCap, resolveRerankTopN, rewriteConversationalQuery,
-} from './plainWording';
+import { contentTerms, factBoostMatches } from './plainWording';
 import { addRankingTerm, attachRankingTerms, currentRankingTrace, newRankingTerms, rankingTermIndex } from './rankingTrace';
 
 export interface RetrievalHit {
@@ -118,6 +116,7 @@ function asDateString(value: unknown): string | undefined {
 /**
  * Parse LME `YYYY/MM/DD (Dow) HH:MM` as UTC and ISO date-only strings as UTC midnight.
  * ISO datetimes require `Z` or an explicit numeric offset; never interpret them in host-local time.
+ * A day that does not exist in its month (`2024-02-30`) is not an instant.
  */
 export function sessionDateMs(value: string | undefined): number {
   if (!value) return Number.NEGATIVE_INFINITY;
@@ -132,7 +131,15 @@ export function sessionDateMs(value: string | undefined): number {
         ? value
         : undefined;
   const ms = iso === undefined ? Number.NaN : Date.parse(iso);
-  return Number.isFinite(ms) ? ms : Number.NEGATIVE_INFINITY;
+  return Number.isFinite(ms) && isCalendarDay(iso!) ? ms : Number.NEGATIVE_INFINITY;
+}
+
+/** `Date.parse` rolls a day the month lacks (`2024-02-30`) into the next month; the written day must exist. */
+function isCalendarDay(iso: string): boolean {
+  const [year, month, day] = iso.slice(0, 10).split('-').map(Number);
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day); // not Date.UTC, which reads years 0-99 as 1900-1999
+  return date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }
 
 export function resolveSessionDate(frontmatterJson: string | undefined, modifiedAt: string | undefined): string | undefined {
@@ -255,9 +262,9 @@ function stripToContentful(raw: string): string {
   // few of them, so a pass whose character is absent is not run (a replace that finds nothing still reads the whole text).
   let t = raw.includes('\r') ? raw.replace(/\r/g, '') : raw;
   if (t.includes('*')) t = t.replace(/\*+/g, '');
-  // Whole ATX heading line is structure, not answer text (chunker prefixes
-  // section buffers with the heading — Kimi R-O1).
-  t = t.replace(/^#{1,6}\s+.*$/gm, '');
+  // Whole ATX heading line, or a bare marker, is structure, not answer text (chunker prefixes section buffers with the heading — Kimi
+  // R-O1). Only spaces/tabs may follow the marker: `\s` crossed the newline and swallowed the next line (#2510).
+  t = t.replace(/^#{1,6}(?:[ \t].*)?$/gm, '');
   // Speaker-only lines: **Rowan:** / Rowan: / **Gabriel:** / 李雷： — any script and
   // either colon. Cue detection was Latin-1 only (`[A-Za-zÀ-ÿ]`), so labels in
   // non-Latin scripts were counted as content by contentfulText, which feeds both
@@ -533,7 +540,7 @@ export interface RankedExpansion {
  *
  * RENOR_DEEP_SEARCH (default on): `0`, `false`, `no` or `off` is lean mode, the reads that were the default before:
  * get_context searches 8 matches into an 800-token reply (ceiling 4,000), search_memory and `renor search` 20 matches with
- * the 1,300-token expansion. RENOR_SEARCH_TOP_K and RENOR_TOPK_SCALES_BUDGET, when set, still decide for search.
+ * the 1,300-token expansion. RENOR_SEARCH_TOP_K still decides for search.
  * A caller's own max_tokens, top_k or --top-k is never overridden. The automatic recall hook names its own budget
  * (at most 4,000 tokens), so it reads the lean page either way.
  */
@@ -570,30 +577,15 @@ export function contextTopK(maxTokens: number, env: NodeJS.ProcessEnv = process.
 /** The top-K the ranked expansion's base budget (SESSION_EXPAND_RANKED_TOKENS) was sized for. */
 export const PAGE_BASE_TOP_K = 20;
 
-/** What each match asked for beyond PAGE_BASE_TOP_K adds to the ranked expansion's budget unless RENOR_TOPK_SCALES_BUDGET is off. */
+/** What each match asked for beyond PAGE_BASE_TOP_K adds to the ranked expansion's budget. */
 export const RANKED_TOKENS_PER_EXTRA_MATCH = 90;
-
-/**
- * RENOR_TOPK_SCALES_BUDGET (default ON since the flip of 2026-10-27, unset follows RENOR_DEEP_SEARCH; `0`, `false`, `no` or `off` restore the former budget): a read that asks for more
- * than PAGE_BASE_TOP_K matches gets a ranked expansion budget that grows with the ask, SESSION_EXPAND_RANKED_TOKENS plus RANKED_TOKENS_PER_EXTRA_MATCH
- * for each match above 20 (4,000 tokens at 50), so the statements that go with a window of 50 matches are not squeezed into the 1,300 tokens that were
- * sized for 20. RENOR_SESSION_EXPAND_TOKENS still decides when it is set. At a top-K of 20 or less nothing changes, on or off; off, nothing changes at any top-K.
- *
- * Measured at one point, 50 (LEDGER section BM, results/top-score-20261026/): the page of `--top-k 50` with the 1,300-token budget completes the
- * evidence of no more questions than the page of 20; the same page with a 4,000-token budget completes more of them. Other asks are interpolated.
- */
-export function topKScalesBudget(env: NodeJS.ProcessEnv = process.env): boolean {
-  const v = (env.RENOR_TOPK_SCALES_BUDGET ?? '').trim().toLowerCase();
-  if (v === '') return deepSearchEnabled(env); // unset: deep search decides (on unless RENOR_DEEP_SEARCH=0, orchestrator.ts)
-  return !(v === '0' || v === 'false' || v === 'no' || v === 'off');
-}
 
 /** The matches a `search` asks for when its caller names no number: 50 since the flip of 2026-10-27 (it was 20); the hosted tool's own ceiling. */
 export const DEFAULT_SEARCH_TOP_K = 50;
 
 /**
  * The matches `renor search` and the hosted `search_memory` return when the caller names none. RENOR_SEARCH_TOP_K (a whole number from 1 to 50) sets it
- * for a deployment: `20` with RENOR_TOPK_SCALES_BUDGET=0 is the page that was the default before the flip, byte for byte. Unset or anything else is 50,
+ * for a deployment. Unset or anything else is 50,
  * or 20 in lean mode (RENOR_DEEP_SEARCH=0, orchestrator.ts).
  * A caller that passes its own top-k (`--top-k`, `top_k`) is never touched.
  */
@@ -604,9 +596,9 @@ export function defaultSearchTopK(env: NodeJS.ProcessEnv = process.env): number 
   return deepSearchEnabled(env) ? DEFAULT_SEARCH_TOP_K : PAGE_BASE_TOP_K; // RENOR_DEEP_SEARCH=0 (lean mode): the former 20
 }
 
-/** The ranked expansion's token budget for a read of `topK` matches: SESSION_EXPAND_RANKED_TOKENS, grown with the ask when RENOR_TOPK_SCALES_BUDGET is armed. */
+/** The ranked expansion's token budget for a read of `topK` matches: SESSION_EXPAND_RANKED_TOKENS, grown with the ask. */
 export function rankedBudgetFor(topK: number | undefined, env: NodeJS.ProcessEnv = process.env): number {
-  return topKScalesBudget(env) && topK !== undefined && Number.isFinite(topK) && topK > PAGE_BASE_TOP_K
+  return deepSearchEnabled(env) && topK !== undefined && Number.isFinite(topK) && topK > PAGE_BASE_TOP_K
     ? SESSION_EXPAND_RANKED_TOKENS + Math.round(RANKED_TOKENS_PER_EXTRA_MATCH * (topK - PAGE_BASE_TOP_K))
     : SESSION_EXPAND_RANKED_TOKENS;
 }
@@ -863,13 +855,9 @@ export async function retrieveContext(
       return shown;
     } } };
   }
-  // RENOR_NEAR_DUP_CAP (default off): the pool is read deeper, so the places near-copies leave are taken (plainWording.ts).
-  const nearDupCap = resolveNearDupCap();
-  const candidateLimit = nearDupCap > 0 ? Math.min(NEAR_DUP_POOL.max, topK * NEAR_DUP_POOL.perTopK) : Math.min(40, topK * 4);
-  // RENOR_QUERY_REWRITE (default off): what is embedded is the query without its conversational wrapper.
-  const embeddedQuery = queryRewriteEnabled() ? rewriteConversationalQuery(query) : query;
+  const candidateLimit = Math.min(40, topK * 4);
   const semanticHits = vectorIndex && provider
-    ? await semanticSearch(db, vectorIndex, provider, embeddedQuery, candidateLimit, queryProbe, opts.scope)
+    ? await semanticSearch(db, vectorIndex, provider, query, candidateLimit, queryProbe, opts.scope)
     : (() => {
         // No embedding provider (the default self-hosted install): the keyword index stands in for the semantic lane.
         // The question's content words joined by OR (H11b, the default; RENOR_KEYWORD_OR_ALL=0 or RENOR_KEYWORD_DEFAULTS=0
@@ -883,14 +871,14 @@ export async function retrieveContext(
         return shownPage(
           rows => keywordSearch(db, match, rows),
           rows => {
-            const live = keywordLedgerHits(rows.map(r => ({ ...r, score: 1 / (1 + Math.abs(r.score)) })), opts.isLedgerNote, query);
+            const live = keywordLedgerHits(rows.map(r => ({ ...r, score: Math.abs(r.score) / (1 + Math.abs(r.score)) })), opts.isLedgerNote, query);
             return opts.scope ? live.filter(hit => opts.scope!.shows(hit)) : live;
           },
           candidateLimit,
         );
       })();
   // The window is ranked without waiting for anything, so it is read in one transaction (inReadSnapshot).
-  const window = inReadSnapshot(db, () => rankWindow({ db, query, topK, priorityPaths, clock, opts, factHits, semanticHits, nearDupCap }));
+  const window = inReadSnapshot(db, () => rankWindow({ db, query, topK, priorityPaths, clock, opts, factHits, semanticHits }));
   return finishContext({ db, vectorIndex, provider, query, queryProbe, window, topK });
 }
 
@@ -900,21 +888,13 @@ type PoolHit = Omit<Awaited<ReturnType<typeof semanticSearch>>[number], 'startLi
 function rankWindow(read: {
   db: Database.Database; query: string; topK: number; priorityPaths: string[]; clock: { nowMs?: number }; opts: RetrieveOptions;
   factHits: ReturnType<typeof factsFirstHits>; semanticHits: PoolHit[];
-  /** RENOR_NEAR_DUP_CAP: at most this many near-copies in the window; 0 is off. */
-  nearDupCap: number;
 }) {
-  const { db, query, topK, priorityPaths, clock, opts, factHits, semanticHits, nearDupCap } = read;
+  const { db, query, topK, priorityPaths, clock, opts, factHits, semanticHits } = read;
   // Set only while the learning log collects the ranker's terms (rankingTrace.ts); otherwise every use below is skipped.
   const trace = currentRankingTrace();
   // Raw cosines, kept only for a caller that asked to see them (get_context's relevance signal).
   const cosineByChunk = opts.probe ? new Map(semanticHits.map(h => [h.chunkId, h.score])) : null;
   const entityHit = lookupEntity(db, query.trim());
-  // RENOR_RETRIEVE_ENTITY_SIGNAL (default off): notes holding an entity the question names rank higher (entitySignal.ts).
-  const signalNotes = entitySignalEnabled() ? entitySignalNotes(db, query) : null;
-  // RENOR_RETRIEVE_TYPE_ROUTER (default off): notes of the record kind the question needs rank higher (typeRouter.ts).
-  const routedType = typeRouterEnabled() ? routeQueryType(query) : null;
-  // RENOR_DERIVED_FIRST (default off): hits from distilled notes rank above raw session records (derivedFirst.ts).
-  const derivedFirst = derivedFirstEnabled();
 
   // Prepared once per call, not once per hit: each of these runs for every semantic hit (dozens per call).
   const noteRowStmt = onceStatement(db, 'SELECT modified_at, frontmatter_json FROM notes WHERE path = ?');
@@ -944,15 +924,13 @@ function rankWindow(read: {
       score += 0.1; reason += '+priority'; if (terms) terms[rankingTermIndex('priority')] += 0.1;
     }
     if (entityHit?.sourceNote === h.notePath) { score += 0.2; reason += '+entity'; if (terms) terms[rankingTermIndex('entity')] += 0.2; }
-    if (signalNotes?.has(h.notePath)) { score += ENTITY_SIGNAL_BOOST; reason += '+entity-signal'; }
-    // Time-decay recency: +0.1 for today, linearly decaying to 0 over 30 days.
+    // Time-decay recency: +0.1 for today, linearly decaying to 0 over 30 days. A future modified_at (clock skew, a restored
+    // file) counts as today, so the term never exceeds +0.1.
     const row = noteRow(h.notePath);
-    if (routedType && noteMemoryType(row?.frontmatter_json) === routedType) { score += TYPE_ROUTER_BOOST; reason += '+type-route'; }
-    if (derivedFirst && isDerivedNote(h.text, row?.frontmatter_json)) { score += DERIVED_FIRST_BOOST; reason += '+derived-first'; }
     const session_date = resolveSessionDate(row?.frontmatter_json, row?.modified_at);
     if (row) {
       const daysSince = ((clock.nowMs ?? Date.now()) - new Date(row.modified_at).getTime()) / 86400000;
-      const recencyBoost = Math.max(0, 0.1 * (1 - daysSince / 30));
+      const recencyBoost = Math.min(0.1, Math.max(0, 0.1 * (1 - Math.max(0, daysSince) / 30)));
       if (recencyBoost > 0.001) { score += recencyBoost; reason += '+recency'; if (terms) terms[rankingTermIndex('recency')] += recencyBoost; }
     }
     const out = { ...h, score, reason, session_date };
@@ -1158,11 +1136,8 @@ function rankWindow(read: {
     noteStage(explain, 'live', mixed.length);
   }
   const diversityCap = resolveSessionDiversityCap(process.env, opts.noteCapWhenUnset);
-  // RENOR_NEAR_DUP_CAP (default off): near-copies are capped before the per-note cap, on the visible text.
-  // RENOR_RERANK_TOP_N (default off): the first n of that ranking are reranked by the query words they carry, then cut to topK.
-  const rerankN = resolveRerankTopN();
-  const diversified = applySessionDiversity(applyNearDupCap(mixed, nearDupCap, contentfulText), diversityCap, topK);
-  const windowed = (rerankN > topK ? rerankTopN(diversified, query, rerankN) : diversified).slice(0, topK);
+  const diversified = applySessionDiversity(mixed, diversityCap, topK);
+  const windowed = diversified.slice(0, topK);
   if (explain) {
     const afterDiversity = new Set(diversified.map(h => h.chunkId));
     const inWindow = new Set(windowed.map(h => h.chunkId));
@@ -1192,7 +1167,7 @@ function rankWindow(read: {
 async function finishContext(read: {
   db: Database.Database; vectorIndex: VectorIndex | undefined; provider: ProviderLike | undefined; query: string; queryProbe: RetrievalProbe;
   window: ReturnType<typeof rankWindow>;
-  /** The matches the read asked for: the ranked expansion's budget may grow with it (RENOR_TOPK_SCALES_PAGE). */
+  /** The matches the read asked for: the ranked expansion's budget may grow with it. */
   topK: number;
 }): Promise<RetrievalResult> {
   const { db, vectorIndex, provider, query, queryProbe, window, topK } = read;

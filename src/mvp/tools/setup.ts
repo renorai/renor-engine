@@ -26,7 +26,6 @@ import { RankingTrace, withRankingTrace } from '../../retrieval/rankingTrace.js'
 import { requestTiming } from '../serverTiming.js';
 import { toolRefusalOf } from '../../toolRefusal.js';
 import { labelsOf, usageRecorder, type UsageRecorder } from '../../sharing/usage.js';
-import { resolveRerankTopN } from '../../retrieval/plainWording.js';
 import path from 'path';
 import { recordReplacement, replacementIndex } from '../../memorymap/replacements.js';
 import { inferReplacesEnabled, readsAsCorrection, inferReplacedDetail } from '../inferReplaces.js';
@@ -49,7 +48,7 @@ import { appFamily, toolProfileOf } from '../../sharing/context.js';
 export function workspaceUsage(db: Database.Database, config: MvpConfig, engine: Engine): UsageRecorder | null {
   if (config.sharingDir === undefined) return null;
   const labels = () => labelsOf({
-    embedding: config.embeddingProvider, model: engine.modelKey ?? null, rerankTopN: resolveRerankTopN(), vectors: engine.vectorIndex !== null,
+    embedding: config.embeddingProvider, model: engine.modelKey ?? null, rerankTopN: 0, vectors: engine.vectorIndex !== null,
   });
   const sizes = () => {
     const row = db.prepare('SELECT (SELECT COUNT(*) FROM notes) AS notes, (SELECT COUNT(*) FROM facts WHERE valid_to IS NULL) AS facts').get() as { notes: number; facts: number };

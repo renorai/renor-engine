@@ -134,8 +134,9 @@ async function connectCdp(profileDir: string) {
   // chromium writes <port>\n<path> to DevToolsActivePort when the port is 0
   const portFile = path.join(profileDir, 'DevToolsActivePort');
   let devPort = '';
-  for (let i = 0; i < 100; i++) {
-    try { devPort = fs.readFileSync(portFile, 'utf-8').split('\n')[0]; break; } catch { await sleep(150); }
+  for (const deadline = Date.now() + 30_000; Date.now() < deadline;) {
+    try { devPort = fs.readFileSync(portFile, 'utf-8').split('\n')[0]; if (devPort) break; } catch { /* not written yet */ }
+    await sleep(150);
   }
   if (!devPort) throw new Error('headless browser did not open a DevTools port');
   const targets = (await (await fetch(`http://127.0.0.1:${devPort}/json`)).json()) as { type: string; webSocketDebuggerUrl: string }[];
@@ -170,6 +171,22 @@ async function connectCdp(profileDir: string) {
     navigate: (url: string) => send('Page.navigate', { url }),
     close: () => ws.close(),
   };
+}
+
+/** Start a throwaway headless browser and connect to it. A browser that is slow to open its DevTools port under load gets one more launch with a fresh profile. */
+async function launchBrowser(prefix: string, tmpDirs: string[], children: ChildProcess[]) {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    tmpDirs.push(profileDir);
+    const chrome = spawn(BROWSER!, [
+      '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+      '--remote-debugging-port=0', `--user-data-dir=${profileDir}`, 'about:blank',
+    ], { stdio: ['ignore', 'ignore', 'ignore'] });
+    children.push(chrome);
+    try { return await connectCdp(profileDir); } catch (e) { lastError = e; try { chrome.kill('SIGKILL'); } catch { /* already gone */ } }
+  }
+  throw lastError;
 }
 
 describe('BROWSER-LOGIN: real headless browser completes the owner login flow', { skip: !BROWSER }, () => {
@@ -208,14 +225,7 @@ describe('BROWSER-LOGIN: real headless browser completes the owner login flow', 
     })}`;
 
     // fresh, isolated, throwaway browser profile (never the owner's)
-    const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mvp-browser-profile-'));
-    tmpDirs.push(profileDir);
-    const chrome = spawn(BROWSER!, [
-      '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
-      '--remote-debugging-port=0', `--user-data-dir=${profileDir}`, 'about:blank',
-    ], { stdio: ['ignore', 'ignore', 'ignore'] });
-    children.push(chrome);
-    const cdp = await connectCdp(profileDir);
+    const cdp = await launchBrowser('mvp-browser-profile-', tmpDirs, children);
 
     // navigate to the real consent page and submit the real form
     await cdp.navigate(authz);
@@ -320,14 +330,7 @@ describe('BROWSER-LOGIN: real headless browser completes the owner login flow', 
     })}`;
 
     // fresh, isolated, throwaway browser profile
-    const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mvp-browser-cp-profile-'));
-    tmpDirs.push(profileDir);
-    const chrome = spawn(BROWSER!, [
-      '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
-      '--remote-debugging-port=0', `--user-data-dir=${profileDir}`, 'about:blank',
-    ], { stdio: ['ignore', 'ignore', 'ignore'] });
-    children.push(chrome);
-    const cdp = await connectCdp(profileDir);
+    const cdp = await launchBrowser('mvp-browser-cp-profile-', tmpDirs, children);
 
     await cdp.navigate(authz);
     for (const deadline = Date.now() + 45_000; Date.now() < deadline;) {

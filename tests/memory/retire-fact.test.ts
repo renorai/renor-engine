@@ -6,7 +6,7 @@ import type Database from '../../src/db/sqlite';
 import { openDb } from '../../src/db/client';
 import { runMigrations } from '../../src/db/schema';
 import {
-  factsFor, listLifecycleSubjects, listRetiredFacts, parseLedgerEvents, remember, replayLedger, restoreFact, retireFact,
+  factsFor, listLifecycleSubjects, listRetiredFacts, parseLedgerEvents, REBUILD_CLEARED_TABLES, remember, replayLedger, restoreFact, retireFact,
 } from '../../src/memory/lifecycle';
 import { refusalReason } from '../../src/toolRefusal';
 
@@ -343,5 +343,31 @@ describe('replaying a ledger with retirements', () => {
     await expect(replayOf(header + retire('MEM_A1') + fact.replace('12:00:01', '12:00:03'))).rejects.toThrow('is no fact event before it');
     await expect(replayOf(header + fact + retire('MEM_A1', '- object: SQLite\n'))).rejects.toThrow('a retire event carries no object');
     await expect(replayOf(header + fact.replace('- source: test', '- target: MEM_A1\n- source: test'))).rejects.toThrow('only a retire or restore event names a target');
+  });
+
+  it('survives an in-place rebuild: the retired fact stays listed and restorable, and the older value stays closed', async () => {
+    const tick = clock();
+    const v = vault();
+    const d = db(path.join(v, 'index.db'));
+    tick();
+    await save(d, v, 'Postgres');
+    tick();
+    const b = await save(d, v, 'SQLite');
+    tick();
+    await retireFact(d, v, LEDGER, `fact:${b.eventId}`, 'dashboard');
+    const fresh = db(path.join(vault(), 'fresh.db'));
+    await replayLedger(fresh, v, LEDGER);
+
+    d.transaction(() => {
+      for (const t of REBUILD_CLEARED_TABLES) d.prepare(`DELETE FROM ${t}`).run();
+    })();
+    await replayLedger(d, v, LEDGER);
+
+    expect(factsFor(d, 'Fjord')).toEqual([]);
+    expect(listRetiredFacts(d).map(r => r.id)).toEqual([`fact:${b.eventId}`]);
+    // Row ids keep counting in a database that is emptied in place, so compare without them.
+    const noIds = (x: ReturnType<typeof projection>) => JSON.parse(JSON.stringify(x, (k, val) => (k === 'id' || k === 'fact_id' ? undefined : val)));
+    expect(noIds(projection(d))).toEqual(noIds(projection(fresh)));
+    await expect(restoreFact(d, v, LEDGER, `fact:${b.eventId}`)).resolves.toMatchObject({ ok: true });
   });
 });

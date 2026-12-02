@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/sterben-enec/obsidian-semantic-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/sterben-enec/obsidian-semantic-memory/actions/workflows/ci.yml)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D18-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
-[![License: ISC](https://img.shields.io/badge/license-ISC-blue.svg)](./LICENSE)
+[![License: ISC](https://img.shields.io/badge/license-ISC-blue.svg)](../../NOTICE)
 
 **[English version → README.md](README.md)**
 

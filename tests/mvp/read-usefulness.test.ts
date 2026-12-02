@@ -121,6 +121,27 @@ describe('ReadUsefulness: when a returned item counts as used', () => {
     expect(used()).toHaveLength(2);
   });
 
+  it('says where the used item stood in the reply, in the order of the read\'s ids, by each kind of use', () => {
+    const { t, events, used } = tracker();
+    // Ranks follow the distinct items: the duplicate of a.md does not push c.md down.
+    t.served('search_memory', [noteItem('a.md'), noteItem('a.md'), factItem('Atlas Project', 'owner'), noteItem('c.md')], true, false);
+    t.served('get_context', [noteItem('x.md'), factItem('Atlas Project', 'status'), factItem('Atlas Project', 'owner')], true, true);
+    t.served('retrieve_memory', Array.from({ length: 12 }, (_, i) => noteItem(`n${i}.md`)), true, false);
+    const reads = (events as Array<Extract<TelemetryEvent, { event: 'read' }>>).filter(e => e.event === 'read');
+    expect(reads[0].ids).toHaveLength(3);
+    t.readInFull('note:c.md');
+    // A cite of a subject names every fact of it: the best position counts (status, 2nd, before owner, 3rd).
+    t.cited(['nothing.md', 'atlas project']);
+    t.readInFull('note:n11.md');
+    expect(used().map(e => [(e as { read: string }).read, (e as { rank: number }).rank])).toEqual([
+      [reads[0].read, 3], [reads[1].read, 2], [reads[2].read, 12],
+    ]);
+    const update = tracker();
+    update.t.served('get_context', [noteItem('x.md'), factItem('Atlas Project', 'owner')], true, true);
+    update.t.updated('Atlas Project', 'owner');
+    expect(update.used()).toMatchObject([{ via: 'update', rank: 2 }]);
+  });
+
   it('uses a 30 minute window: 29 minutes in, 31 out', () => {
     const inside = tracker();
     inside.t.served('get_context', [noteItem('a.md')], true, true);
@@ -194,10 +215,14 @@ describe('telemetry refuses a read event that carries anything but counts and op
     emitTelemetry({ ...good, ids: ['the vault code'] });
     emitTelemetry({ ...good, read: 'Memory/Daily' });
     emitTelemetry({ ...good, tool: 'remember' as never });
-    const used = { event: 'read_used' as const, tool: 'search_memory' as const, read: 'abcdef01', via: 'cite' as const, after_s: 5 };
+    const used = { event: 'read_used' as const, tool: 'search_memory' as const, read: 'abcdef01', via: 'cite' as const, after_s: 5, rank: 1 };
     emitTelemetry(used);
     emitTelemetry({ ...used, via: 'the user said' as never });
     emitTelemetry({ ...used, after_s: -3 });
+    emitTelemetry({ ...used, rank: 0 });
+    emitTelemetry({ ...used, rank: 2.5 });
+    const { rank: _rank, ...unranked } = used;
+    emitTelemetry(unranked as never);
     expect(lines(log).map(line => JSON.parse(line).event)).toEqual(['read', 'read_used']);
   });
 
@@ -206,7 +231,7 @@ describe('telemetry refuses a read event that carries anything but counts and op
     // An object that reads as a valid id when it is coerced to a string, and writes out something else when it is serialised.
     const sneaky = { toString: () => 'abcdef01', secret: 'HOSTILE-CANARY-OBJECT' };
     const good = { event: 'read' as const, tool: 'get_context' as const, read: 'abcdef01', relevant: true, judged: true, items: 1, ids: ['01234567'] };
-    const used = { event: 'read_used' as const, tool: 'search_memory' as const, read: 'abcdef01', via: 'cite' as const, after_s: 5 };
+    const used = { event: 'read_used' as const, tool: 'search_memory' as const, read: 'abcdef01', via: 'cite' as const, after_s: 5, rank: 1 };
     const bad: unknown[] = [
       { ...good, read: sneaky },
       { ...good, read: ['abcdef01'] },
@@ -228,6 +253,9 @@ describe('telemetry refuses a read event that carries anything but counts and op
       { ...used, after_s: '5' },
       { ...used, after_s: Number.NaN },
       { ...used, after_s: Infinity },
+      { ...used, rank: '1' },
+      { ...used, rank: { valueOf: () => 1, note: 'HOSTILE-CANARY-OBJECT' } },
+      { ...used, rank: Number.NaN },
     ];
     for (const payload of bad) emitTelemetry(payload as never);
     expect(lines(log)).toHaveLength(0);
@@ -243,7 +271,7 @@ describe('telemetry refuses a read event that carries anything but counts and op
     process.env.RENOR_POSTHOG_KEY = 'phc_test';
     try {
       const good = { event: 'read' as const, tool: 'get_context' as const, read: 'abcdef01', relevant: true, judged: true, items: 1, ids: ['01234567'] };
-      const used = { event: 'read_used' as const, tool: 'search_memory' as const, read: 'abcdef01', via: 'cite' as const, after_s: 5 };
+      const used = { event: 'read_used' as const, tool: 'search_memory' as const, read: 'abcdef01', via: 'cite' as const, after_s: 5, rank: 1 };
       emitTelemetry({ ...good, noteText: 'HOSTILE-CANARY-EXTRA', query: 'HOSTILE-CANARY-QUERY' } as never);
       emitTelemetry({ ...good, extra: 1 } as never);
       emitTelemetry({ ...used, subject: 'HOSTILE-CANARY-SUBJECT' } as never);
@@ -437,6 +465,13 @@ describe.skipIf(HTTP_SERVER_UNSUPPORTED)('read usefulness over MCP, two workspac
     await call(a, 'retrieve_memory', { subject: 'Nothing Like This' });
     expect(events.reads().at(-1)).toMatchObject({ tool: 'retrieve_memory', relevant: false, items: 0 });
 
+    // Every use names where its item stood, inside the read it followed.
+    for (const use of events.used()) {
+      const read = events.reads().find(r => r.read === use.read)!;
+      expect(use.rank).toBeGreaterThanOrEqual(1);
+      expect(use.rank).toBeLessThanOrEqual(read.items);
+    }
+
     // No event holds anything of a memory, a query, a path or a name.
     const wire = events.wire();
     for (const secret of ['Atlas', 'Ana', 'Bea', 'Cleo', 'Dora', 'Moreira', 'Notion', 'Harbor', 'checklist', 'Memory/', '.md', 'owner', 'launch', 'who owns']) {
@@ -444,9 +479,10 @@ describe.skipIf(HTTP_SERVER_UNSUPPORTED)('read usefulness over MCP, two workspac
     }
     for (const event of events.all()) {
       for (const [key, value] of Object.entries(event)) {
-        if (['ts', 'instance', 'event', 'tool', 'via', 'after_s'].includes(key)) continue;
+        if (['ts', 'instance', 'event', 'tool', 'via', 'after_s', 'rank'].includes(key)) continue;
         if (['read'].includes(key)) expect(value).toMatch(/^[0-9a-f]{8}$/);
         if (key === 'ids') for (const id of value as string[]) expect(id).toMatch(/^[0-9a-f]{8}$/);
+        if (key === 'rank') expect(Number.isInteger(value) && (value as number) >= 1).toBe(true);
       }
     }
   }, 60_000);

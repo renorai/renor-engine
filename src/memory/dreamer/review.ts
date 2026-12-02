@@ -17,7 +17,7 @@ import { oneLine, type JudgedFact, type PairVerdict, type Verdict } from './adju
  * the second look can only make the dreamer write less when it is unavailable.
  */
 
-export const REVIEW_VERSION = 'dreamer-review-v2';
+export const REVIEW_VERSION = 'dreamer-review-v3';
 export type ReviewMode = 'uncertain' | 'updates' | 'both';
 
 const VERDICTS: readonly Verdict[] = ['updates', 'same', 'coexist', 'uncertain'];
@@ -31,15 +31,11 @@ export const REVIEW_SYSTEM_PROMPT = [
   '- "coexist": both are true at once, or the newer one does not hold in the way the older one does.',
   '- "uncertain": the record does not let you tell.',
   '',
-  'A completed move or completed change is an update, not a second fact: when the person says something has moved, finished or changed, the stored fact must take the new state rather than leave parallel or contradictory old and new facts.',
-  '',
-  'Before you answer "updates", look for a reason both could hold, and answer "coexist" if you find one:',
-  '1. the predicate holds a collection, so the newer value is another member (what a thing supports, integrates with, runs on, exports or offers; who is on its team; which languages, skills or certifications someone has);',
-  '2. the facts are about different environments, people, projects, devices or regions (production and staging, two teams);',
-  '3. the newer fact is a plan, proposal, idea, evaluation, contingency or fallback, not something in effect now;',
-  '4. the newer fact tells what the value used to be (the record shows it was saved later, not that it became true later);',
-  '5. a time limit or a stand-in ("this week", "for now", "while X is away").',
-  'If none applies and the newer fact states a different value for the same thing, with a scope the older one allows (the same scope, or the older in a project and the newer with no project scope naming the same thing), the thing has one current value and the answer is "updates". If the newer fact only repeats the older one in other words, the answer is "same". Answer "uncertain" only when you cannot tell which case applies.',
+  'First compare scopes. If the scopes differ, answer "coexist". An explicit correction or completed move does not override this rule. Only a same-scope pair can be an update.',
+  'Within the same scope and predicate, a shared name with only a generic suffix (service, app, project, platform, backend) names the same entity unless the record identifies a distinct component or parallel use. A suffix alone is not evidence of a different entity.',
+  'A completed move or switch replaces that entity’s single current value. The destination region, replacement tool or new owner is the new value. Returning to an earlier value also replaces the current value.',
+  'Before approving a replacement, check whether the predicate holds a collection, the two values apply in parallel to distinct components, or the newer words describe a future plan, proposal, evaluation, contingency, fallback, historical value, temporary state or stand-in. If so, answer "coexist". A changed destination or assignee alone does not establish parallel use.',
+  'For the same entity and single-valued predicate, a later different current value is "updates", even when stated without change wording. If it restates the same value, answer "same". Use "uncertain" only when the record does not distinguish these cases.',
   '',
   'Reply with JSON only: {"verdict":"updates|same|coexist|uncertain","reason":"<one short sentence>"}',
 ].join('\n');

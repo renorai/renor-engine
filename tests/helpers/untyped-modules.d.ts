@@ -32,6 +32,7 @@ declare module '*/scripts/release/lib/parity.mjs';
 declare module '*/scripts/release/lib/report.mjs';
 declare module '*/scripts/release/lib/runtime.mjs';
 declare module '*/scripts/release/lib/state.mjs';
+declare module '*/scripts/release/lib/steps-tenants.mjs';
 declare module '*/scripts/release/lib/steps-post.mjs';
 // The preflight's Edge Function secrets check (names only), imported by its own tests.
 declare module '*/scripts/release/lib/function-secrets.mjs';

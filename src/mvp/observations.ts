@@ -6,6 +6,7 @@ import type Database from '../db/sqlite';
 import { encodeTokens } from '../indexer/tokenizer';
 import { scanSecrets } from '../extraction/secretScanner';
 import { normalizeScope } from './scope';
+import { createLogger } from './log';
 
 export const OBSERVE_METHOD = 'renor/observe' as const;
 export const DEFAULT_OBSERVATION_RETENTION_DAYS = 90;
@@ -36,7 +37,10 @@ export const ObserveRequestSchema = z.object({ method: z.literal(OBSERVE_METHOD)
 export const ObserveRequest = ObserveRequestSchema;
 export type ObserveParams = z.infer<typeof ObserveParamsSchema>;
 export type ObserveRequest = z.infer<typeof ObserveRequestSchema>;
-export interface ObserveResult { ok: true; stored: boolean; duplicate: boolean; redactions: number }
+/** ok:false means the store itself failed (disk, lock, closed database); ok:true with stored:false is a deliberate refusal. */
+export interface ObserveResult { ok: boolean; stored: boolean; duplicate: boolean; redactions: number }
+
+const log = createLogger('engine');
 
 export interface ObservationStoreOptions { now?: Date | string; retentionDays?: number; maxRows?: number }
 export interface ObservationExportRow {
@@ -309,8 +313,10 @@ export function storeObservation(db: Database.Database, workspace: string, param
       else finalizeIdleObservationSessions(db, safeWorkspace.value!, receivedAt);
     } catch { /* the idle sweep retries unfinished sessions */ }
     return { ok: true, stored: inserted, duplicate: !inserted, redactions };
-  } catch {
-    return { ok: true, stored: false, duplicate: false, redactions };
+  } catch (error) {
+    // Not a refusal: the observation was dropped. Say so to the caller and leave one sanitized line for the operator.
+    log.error('observation_store_failed', { event_kind: params.event }, error);
+    return { ok: false, stored: false, duplicate: false, redactions };
   }
 }
 

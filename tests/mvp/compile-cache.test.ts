@@ -65,6 +65,17 @@ afterEach(() => {
  */
 const COMPILE_CACHE_NEEDS_POSIX_MODES = process.platform === 'win32';
 
+/**
+ * Two tests here spawn a child that loads the whole engine with the cache on (compileSeed.js, and cli.js up to its failed listen):
+ * a cold compile of the server's module tree, the code cache serialised for every module, and the entries written at exit. Their
+ * children are bounded by spawnSync (120 s and 60 s), but the tests ran under vitest's default 5 s timeout, which bounds no product
+ * behaviour; on a loaded 4-core gate box that load can pass 5 s, and they failed once and passed on the rerun (#956). Each test's
+ * timeout is now above the bounds of the children it spawns, so only a hung child fails it, and with that child's own message.
+ */
+const CHILD_BOUND_MS = 30_000;
+const SEED_BOUND_MS = 120_000;
+const CLI_BOUND_MS = 60_000;
+
 describe('MVP_COMPILE_CACHE_DIR', () => {
   let root: string;
 
@@ -198,7 +209,7 @@ function enableInChild(env: Record<string, string | undefined>): {
   const res = spawnSync(process.execPath, ['-e', script], {
     env: { ...BASE_ENV, ...env } as NodeJS.ProcessEnv,
     encoding: 'utf8',
-    timeout: 30_000,
+    timeout: CHILD_BOUND_MS,
   });
   if (res.status !== 0) {
     throw new Error(`child failed (${res.status}): ${(res.stderr || '').slice(0, 500)}`);
@@ -434,9 +445,9 @@ describe('the release seed', () => {
     // (not stand-ins), so this is what a deploy followed by a first wake does.
     const seeded = path.join(root, 'real-seed');
     const make = spawnSync(process.execPath, [path.resolve(__dirname, '../../dist/mvp/compileSeed.js')], {
-      env: { ...BASE_ENV, MVP_COMPILE_CACHE_DIR: seeded } as NodeJS.ProcessEnv, encoding: 'utf8', timeout: 120_000,
+      env: { ...BASE_ENV, MVP_COMPILE_CACHE_DIR: seeded } as NodeJS.ProcessEnv, encoding: 'utf8', timeout: SEED_BOUND_MS,
     });
-    expect(make.status).toBe(0);
+    expect(make.status, `compileSeed.js (signal ${make.signal}): ${(make.stderr || '').slice(0, 500)}`).toBe(0);
     expect(entries(path.join(seeded, versioned.replace(/-\d+$/, `-${process.getuid!()}`))).length).toBeGreaterThan(50);
     sealLikeDeploy(seeded);
 
@@ -444,7 +455,7 @@ describe('the release seed', () => {
 
     expect(report.seeded).toBeGreaterThan(50);
     expect(cached.length).toBe(report.seeded);
-  });
+  }, SEED_BOUND_MS + CHILD_BOUND_MS);
 });
 
 /**
@@ -461,7 +472,7 @@ function runCli(env: NodeJS.ProcessEnv): { status: number | null; stderr: string
   const res = spawnSync(process.execPath, [path.resolve(__dirname, '../../dist/mvp/cli.js')], {
     env: { ...env, MVP_EMBEDDING_PROVIDER: 'none', NODE_DISABLE_COMPILE_CACHE: undefined } as NodeJS.ProcessEnv,
     encoding: 'utf8',
-    timeout: 60_000,
+    timeout: CLI_BOUND_MS,
   });
   return { status: res.status, stderr: res.stderr ?? '' };
 }
@@ -511,7 +522,7 @@ describe('a start refused for an overlapping cache directory', () => {
         blocker.close(err => err ? reject(err) : resolve());
       });
     }
-  });
+  }, CLI_BOUND_MS + CHILD_BOUND_MS);
 });
 
 describe('the tokenizer is loaded on first use', () => {

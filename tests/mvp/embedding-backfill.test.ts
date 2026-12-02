@@ -179,6 +179,13 @@ function vaultWith(files: Record<string, string>): string {
   return memoryDir;
 }
 
+/**
+ * Each case starts the service two or three times, signs in over OAuth each time and makes dozens of MCP calls: about 2 s
+ * on an idle machine, past vitest's 5 s default on a gate box running 4 workers on 4 cores (deflake #2458). Every wait
+ * inside is on real readiness (the rebuild's own promise, the provider's request count), so this only bounds a hang.
+ */
+const SCENARIO_TIMEOUT_MS = 30_000;
+
 /** Whether search_memory returns `word` among its best three hits (what the study that found the gap measured). */
 async function found(call: (name: string, args?: Record<string, unknown>) => Promise<any>, query: string, word: string): Promise<boolean> {
   const result = await call('search_memory', { query, top_k: 3 });
@@ -292,7 +299,7 @@ describe.skipIf(HTTP_SERVER_UNSUPPORTED)('a keyword-only workspace started with 
     expect(again.calls).toBe(0);
     expect((await third.call('memory_status')).semantic).toBe(true);
     expect(await found(third.call, 'The kombucha batch number seven tasted like pineapple and cardamom.', 'kombucha')).toBe(true);
-  });
+  }, SCENARIO_TIMEOUT_MS);
 
   it('resumes after a restart with the chunks that have no vector yet, and embeds none of the others again', async () => {
     // 200 chunks: more than one pass of the backfill (4 requests of 32).
@@ -338,7 +345,7 @@ describe.skipIf(HTTP_SERVER_UNSUPPORTED)('a keyword-only workspace started with 
     await everyChunkHasItsVector(resumed.service);
     expect((await resumed.call('memory_status')).semantic).toBe(true);
     expect(await found(resumed.call, 'The Topic31 detail number 2 is about item Topic31x2.', 'Topic31x2')).toBe(true);
-  });
+  }, SCENARIO_TIMEOUT_MS);
 });
 
 describe.skipIf(HTTP_SERVER_UNSUPPORTED)('a workspace that had the provider, ran without it, and has it again', () => {
@@ -385,5 +392,5 @@ describe.skipIf(HTTP_SERVER_UNSUPPORTED)('a workspace that had the provider, ran
     expect((await back.call('memory_status')).semantic).toBe(true);
     expect(await found(back.call, 'Saved without embeddings: the orchard ladder is in the blue shed.', 'orchard')).toBe(true);
     expect(await found(back.call, 'The zebrafish aquarium in the lab needs its filter replaced every quartz moon.', 'zebrafish')).toBe(true);
-  });
+  }, SCENARIO_TIMEOUT_MS);
 });

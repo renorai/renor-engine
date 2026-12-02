@@ -440,6 +440,8 @@ describe.skipIf(HTTP_SERVER_UNSUPPORTED)('read liveness through real MCP', () =>
     } finally { await client.close(); }
   });
 
+  // An OAuth login, three reindexes and about fifty MCP calls (three per query): past vitest's 5 s default on a loaded gate
+  // machine, which named this case with vitest's own timeout error (STACK_TRACE_ERROR on run 1, pass on rerun, deflake #2437).
   it('liveness comes from closed_event links, never from the wording of the query', async () => {
     const { client, call } = await fixture();
     try {
@@ -479,7 +481,7 @@ describe.skipIf(HTTP_SERVER_UNSUPPORTED)('read liveness through real MCP', () =>
       const hits = await call('search_memory', { query: 'staging deploy command', include_history: true });
       expect(JSON.stringify(hits.hits)).toContain('Superseded');
     } finally { await client.close(); }
-  });
+  }, 60_000);
 
   it('a note-identity hit on the ledger file never carries a closed event', async () => {
     const { client, call, memoryDir } = await fixture();

@@ -14,6 +14,7 @@ import {
   MAX_FACT_OBJECT_LANE_SHARE,
   FACTS_BUDGET_SHARE,
   TRUNCATION_MARKER,
+  capFactObject,
   scoreFactRelevance,
   rankCandidateFacts,
   joinedWords,
@@ -308,6 +309,32 @@ describe('facts lane crowding resolution (P2)', () => {
       expect(result.facts.length).toBeGreaterThan(0);
       const firstFact = result.facts[0];
       expect(firstFact.object, `Query "${query}" failed to deliver answering fact at rank 1`).toBe(expected);
+    }
+  });
+});
+
+describe('capFactObject on an object with no whitespace (issue #2514)', () => {
+  const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  const inputs: Record<string, string> = {
+    cjk: '記憶は人工知能の基盤であり、文脈を失わないことが重要です。'.repeat(40),
+    emoji: '🧠📚🔍💾🗂️🚀'.repeat(200),
+    'no-space ascii': 'a1b2c3d4'.repeat(500),
+  };
+  for (const [name, value] of Object.entries(inputs)) {
+    it(`${name}: stays within the budget and never splits a surrogate pair`, () => {
+      const cut = capFactObject(value, 100);
+      expect(cut.endsWith(TRUNCATION_MARKER)).toBe(true);
+      expect(replyTokens(cut)).toBeLessThanOrEqual(100);
+      expect(loneSurrogate.test(cut)).toBe(false);
+      // The cut keeps a real prefix of the object, not a sliver.
+      expect(value.startsWith(cut.split('…')[0])).toBe(true);
+      expect(replyTokens(cut)).toBeGreaterThan(80);
+    });
+  }
+
+  it('cuts after a whole surrogate pair when the budget lands inside one', () => {
+    for (let budget = 20; budget <= 40; budget++) {
+      expect(loneSurrogate.test(capFactObject('😀'.repeat(400), budget))).toBe(false);
     }
   });
 });

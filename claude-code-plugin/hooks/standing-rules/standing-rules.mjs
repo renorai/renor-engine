@@ -20,7 +20,32 @@ export { ruleKey };
  * the existing hosted tool `retrieve_memory` (every current fact of one subject): no engine change, no new tool.
  */
 export const STANDING_RULE_SUBJECT = 'standing rule';
-const SUBJECT_SPELLINGS = new Set(['standing rule', 'standing rules', 'standing_rule', 'standing_rules', 'standing-rule', 'standing-rules']);
+export const STANDING_RULE_SUBJECTS = ['standing rule', 'standing rules', 'standing_rule', 'standing_rules', 'standing-rule', 'standing-rules'];
+const SUBJECT_SPELLINGS = new Set(STANDING_RULE_SUBJECTS);
+
+/**
+ * Every current fact saved under any accepted spelling of the subject, merged by rule key (retrieve_memory matches a
+ * subject exactly, so each spelling is read on its own). Each fact is reported under the canonical subject.
+ */
+export async function retrieveStandingRules(client, scope) {
+  const settled = await Promise.allSettled(STANDING_RULE_SUBJECTS.map(subject => client.callTool('retrieve_memory', { subject, ...(scope ? { scope } : {}) })));
+  // One spelling that fails does not drop the others; when every read fails the caller still sees the error.
+  const failed = settled.find(result => result.status === 'rejected');
+  if (failed && settled.every(result => result.status === 'rejected')) throw failed.reason;
+  const replies = settled.filter(result => result.status === 'fulfilled').map(result => result.value);
+  const seen = new Set();
+  const out = [];
+  for (const reply of replies) {
+    for (const fact of Array.isArray(reply?.facts) ? reply.facts : []) {
+      if (!fact || typeof fact !== 'object') continue;
+      const key = ruleKey(fact);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ ...fact, subject: STANDING_RULE_SUBJECT });
+    }
+  }
+  return out;
+}
 
 export const DEFAULT_MAX_TOKENS = 300;
 /** No block is ever larger than this, whatever is asked: a session start is not the place for a memory dump. */
@@ -198,10 +223,7 @@ export function renderBlock(rules, maxTokens = DEFAULT_MAX_TOKENS, pending = 0, 
 export async function standingRulesBlock(client, opts = {}) {
   const maxTokens = opts.maxTokens ?? DEFAULT_MAX_TOKENS;
   const approvals = opts.approvals instanceof Set ? opts.approvals : new Set();
-  const reply = await client.callTool('retrieve_memory', { subject: STANDING_RULE_SUBJECT, ...(opts.scope ? { scope: opts.scope } : {}) });
-  const saved = (Array.isArray(reply?.facts) ? reply.facts : [])
-    .filter(fact => fact && typeof fact === 'object' && fact.current !== false)
-    .map(fact => ({ ...fact, subject: STANDING_RULE_SUBJECT }));
+  const saved = (await retrieveStandingRules(client, opts.scope)).filter(fact => fact.current !== false);
   // The approval is checked on the rule exactly as it was saved, before the privacy rule rewrites what is shown.
   const serverApprovalState = saved.some(fact => typeof fact.approved === 'boolean');
   const isApproved = fact => fact.approved === true || approvals.has(ruleKey(fact));

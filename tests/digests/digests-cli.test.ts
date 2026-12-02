@@ -84,7 +84,11 @@ type SearchBody = {
   digest?: { status: string; reason?: string; windowNotes: number; notesWithDigest: number; itemsRendered: number; tokens: number; text: string; items: Array<{ notePath: string; source: string; item: string }> };
 };
 
-describe('renor index/search with RENOR_DIGESTS (spawned CLI, stub model server)', () => {
+// Every test here spawns the CLI several times, so none may fall back to vitest's 5 s default: on a loaded gate host three
+// spawns alone outlast it (the RENOR_TOPIC_SUMMARY_LINKS case, added without a timeout, timed out in run 1 of 4/65 train
+// gates, #2460). This is the suite's ceiling, not a wait: each spawn is still capped at CLI_TIMEOUT_MS and a passing test
+// takes seconds.
+describe('renor index/search with RENOR_DIGESTS (spawned CLI, stub model server)', { timeout: 6 * CLI_TIMEOUT_MS }, () => {
   it('off (unset, 0, off): index and search print the same bytes, no digest field, no cache file, no model call', async () => {
     const stub = await startDigestStub();
     try {
@@ -210,6 +214,29 @@ describe('renor index/search with RENOR_DIGESTS (spawned CLI, stub model server)
     expect(index.code).toBe(1);
     expect(index.stderr).toContain('[digests] armed without a provider');
   }, 2 * CLI_TIMEOUT_MS);
+
+  it('RENOR_TOPIC_SUMMARY_LINKS: `renor search` names the digest rows\' source notes only when on, and the report text stays as before', async () => {
+    const stub = await startDigestStub();
+    try {
+      const vault = seedVault('links');
+      const dbPath = tmpPath('digests-cli-links-db/index.db');
+      const cache = tmpPath('digests-cli-links-cache/digest-cache.db');
+      const env = cliEnv(vault, dbPath, { ...stubEnv(stub.baseUrl, cache), RENOR_DIGESTS: '1' });
+      expect((await runCli(['index'], env)).code).toBe(0);
+      const off = JSON.parse((await runCli(['search', '--json', QUESTION], env)).stdout) as SearchBody;
+      const on = JSON.parse((await runCli(['search', '--json', QUESTION], { ...env, RENOR_TOPIC_SUMMARY_LINKS: '1' })).stdout) as SearchBody;
+      expect(off.hits[0].text).not.toContain('Sources (open with read_memory)');
+      const sources = on.hits[0].text.match(/\nSources \(open with read_memory\): (.*)$/);
+      expect(sources).not.toBeNull();
+      for (const name of sources![1].split(', ')) expect(name).toMatch(/^Sessions\/sess-[^/]*\.md$/);
+      // On adds only the trailing line to the digest hit; the report text and every other hit are unchanged.
+      expect(on.hits[0].text.startsWith(off.hits[0].text)).toBe(true);
+      expect(on.digest!.text).toBe(off.digest!.text);
+      expect(on.hits.slice(1)).toEqual(off.hits.slice(1));
+    } finally {
+      await stub.close();
+    }
+  });
 
   it('armed with a digest model but no EMBEDDING_PROVIDER: index, rebuild and search refuse (exit 1) instead of reporting 0 undigested notes', async () => {
     // Semantic search is off by default; digests are written and read by embedding, so the armed lane must say it cannot run.

@@ -11,17 +11,15 @@
 
 import readline from 'node:readline/promises';
 import { pathToFileURL } from 'node:url';
-import { STANDING_RULE_SUBJECT, screenPrivacy, ruleLine } from './standing-rules.mjs';
+import { retrieveStandingRules, screenPrivacy, ruleLine } from './standing-rules.mjs';
 import { approvalsPath, readApprovals, ruleKey, writeApprovals } from './approvals.mjs';
 import { createHttpClient, HookError } from './mcp-http.mjs';
 import { DEFAULT_URL, tokenOf } from './session-start.mjs';
 
 /** Each current saved rule with its key and state. Exported for tests. */
 export async function savedRules(client, approved) {
-  const reply = await client.callTool('retrieve_memory', { subject: STANDING_RULE_SUBJECT });
-  return (Array.isArray(reply?.facts) ? reply.facts : [])
-    .filter(fact => fact && fact.current !== false)
-    .map(fact => ({ ...fact, subject: STANDING_RULE_SUBJECT }))
+  return (await retrieveStandingRules(client))
+    .filter(fact => fact.current !== false)
     .map(fact => ({ fact, key: ruleKey(fact), shown: screenPrivacy(fact), approved: approved.has(ruleKey(fact)) }));
 }
 

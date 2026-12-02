@@ -41,6 +41,68 @@ afterEach(() => {
   for (const d of tmpDirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
 });
 
+describe('temporal write conflicts', () => {
+  it('refuses a stale same-key write and keeps the newest fact current', async () => {
+    const v = mkvault();
+    const db = freshDb(path.join(v, 'index.db'));
+    const first = await remember(db, v, LEDGER, {
+      subject: 'PR 2419', predicate: 'state', object: 'open', source: 'replay', validFrom: '2026-11-01T00:00:00.000Z',
+    });
+    const current = await remember(db, v, LEDGER, {
+      subject: 'PR 2419', predicate: 'state', object: 'merged', source: 'replay', validFrom: '2026-11-02T00:00:00.000Z',
+    });
+    const before = fs.readFileSync(ledgerPath(v), 'utf8');
+
+    await expect(remember(db, v, LEDGER, {
+      subject: 'PR 2419', predicate: 'state', object: 'open', source: 'late-replay', validFrom: '2026-11-01T12:00:00.000Z',
+    })).rejects.toMatchObject({
+      name: 'TemporalConflictError', currentEvent: current.eventId, currentValidFrom: '2026-11-02T00:00:00.000Z',
+    });
+
+    expect(fs.readFileSync(ledgerPath(v), 'utf8')).toBe(before);
+    expect(factsFor(db, 'PR 2419').map(f => f.object_text)).toEqual(['merged']);
+    expect(factsFor(db, 'PR 2419', { includeHistory: true }).map(f => f.event_id)).toEqual([current.eventId, first.eventId]);
+    db.close();
+  });
+
+  it('accepts an acknowledged backdated write and starts it no earlier than the fact it closes', async () => {
+    const v = mkvault();
+    const db = freshDb(path.join(v, 'index.db'));
+    const current = await remember(db, v, LEDGER, {
+      subject: 'PR 2419', predicate: 'state', object: 'merged', source: 'replay', validFrom: '2026-11-02T00:00:00.000Z',
+    });
+    await remember(db, v, LEDGER, {
+      subject: 'PR 2419', predicate: 'state', object: 'reopened', source: 'replay',
+      validFrom: '2026-11-01T00:00:00.000Z', acknowledgeCurrentEvent: current.eventId,
+    });
+    expect(factsFor(db, 'PR 2419').map(f => f.object_text)).toEqual(['reopened']);
+    expect(factsFor(db, 'PR 2419')[0].valid_from).toBe('2026-11-02T00:00:00.000Z');
+    db.close();
+  });
+
+  it('does not treat a write at the current fact\'s exact start as a conflict (the old tie-break applies)', async () => {
+    const v = mkvault();
+    const db = freshDb(path.join(v, 'index.db'));
+    await remember(db, v, LEDGER, {
+      subject: 'PR 2419', predicate: 'state', object: 'open', source: 'replay', validFrom: '2026-11-02T00:00:00.000Z',
+    });
+    await remember(db, v, LEDGER, {
+      subject: 'PR 2419', predicate: 'state', object: 'merged', source: 'replay', validFrom: '2026-11-02T00:00:00.000Z',
+    });
+    expect(factsFor(db, 'PR 2419').map(f => f.object_text)).toEqual(['merged']);
+    db.close();
+  });
+
+  it('refuses a validFrom in the future', async () => {
+    const v = mkvault();
+    const db = freshDb(path.join(v, 'index.db'));
+    await expect(remember(db, v, LEDGER, {
+      subject: 'PR 2419', predicate: 'state', object: 'open', source: 'replay', validFrom: '2999-01-01T00:00:00.000Z',
+    })).rejects.toThrow(/in the future/);
+    db.close();
+  });
+});
+
 function openCurrentCount(db: Database.Database, subject: string, predicate: string): number {
   return (db.prepare(
     `SELECT COUNT(*) c FROM facts f JOIN entities e ON f.subject_entity_id = e.id

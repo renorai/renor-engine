@@ -85,6 +85,12 @@ Unless the user asks, do not record status, progress or event logs ("started", "
 an earlier one, name it (its subject or task id) instead of copying its text. If nothing new was
 decided or found, save nothing.
 
+Operational ledgers stay where they are canonical. Keep decisions, routing, who someone is, blockers
+and confirmations in Renor; keep bulk send rows, message IDs and other high-volume ledgers in the vault
+note or board that already holds them, and save only the decision or the exception here. A `remember`
+receipt with `ledgerNudge` means the save looked like such a row: it was saved, so nothing is lost;
+if Renor really is that ledger, carry on.
+
 Write it the way the user would state it: no internal monologue, self-corrections or ALL-CAPS notes.
 Word each save as the answer to the question a later agent will ask: "The database is Postgres 16
 on Supabase", not "we discussed the database".

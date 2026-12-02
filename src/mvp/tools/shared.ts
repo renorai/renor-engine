@@ -474,7 +474,8 @@ export function closestSubjects(query: string, subjects: string[]): string[] {
  */
 export function unfinishedPass(pass: IndexPass) {
   const { failure, ...index } = pass;
-  return { index, warning: 'memory-saved-but-index-refresh-failed', ...(failure === undefined ? {} : { detail: failure }) };
+  // Redacted here too: a receipt reaches the client, and no host path may (as toolError does for every error).
+  return { index, warning: 'memory-saved-but-index-refresh-failed', ...(failure === undefined ? {} : { detail: sanitizeErrorMessage(failure).slice(0, 300) }) };
 }
 
 /**
@@ -490,8 +491,8 @@ export async function indexSavedNote(db: Database.Database, config: MvpConfig, e
     digests?.worker.notify();
     return { indexed: pass.errors === 0, ...(pass.errors === 0 ? { index: pass } : unfinishedPass(pass)) };
   } catch (indexErr) {
-    const detail = indexErr instanceof Error ? indexErr.message : String(indexErr);
-    return { indexed: false, warning: 'memory-saved-but-index-refresh-failed', detail: detail.slice(0, 300) };
+    // The message can name the memory directory (ENOENT on scandir): host paths are redacted before the client sees it.
+    return { indexed: false, warning: 'memory-saved-but-index-refresh-failed', detail: sanitizeErrorMessage(indexErr).slice(0, 300) };
   }
 }
 

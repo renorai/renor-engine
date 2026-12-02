@@ -7,11 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Changed
+
+- `remember` now retires the one current fact a plain-words correction names ("Actually, the Fjord database is now Postgres"); the reply adds `factRetired` and `restore_memory` brings the fact back. On by default, `RENOR_MEMORY_FEEDBACK=0` switches it off (#2304).
+- The Dreamer no longer lets a value saved in `global` replace a fact in a project scope: scope is the isolation boundary, so global and project facts coexist. It also treats a completed move or change as an update (#2384).
+
+### Removed
+
+- The `RENOR_ANSWER_CHECK` answer check and its own-hardware variants (#2400), `RENOR_CONTEXT_DECISION_FIRST` (#2343) and `RENOR_RETRIEVE_AGGREGATE_K` (#2342), all of which were off by default. Setting them no longer does anything.
+
+### Fixed
+
+- `renor/observe` and `renor-engine observe` now answer `ok: false` when the database fails while storing an observation (disk full, locked, closed) and write one `observation_store_failed` log line; before, a dropped observation answered `ok: true, stored: false` like a deliberate refusal. Refusals (switch off, invalid event, secret, invalid retention) are unchanged (#2523).
+
 ## 1.5.2 - 2026-11-26
 
 ### Added
 
-- Eight opt-in research levers, all off by default, with the unset behaviour byte-identical. Retrieval: `RENOR_RETRIEVE_TYPE_ROUTER` (#2153), `RENOR_RETRIEVE_ENTITY_SIGNAL` (#2144). `get_context`: `RENOR_ANSWER_CITATION_LOCK` keeps only citable memories (#2138). Capture: `RENOR_CAPTURE_LOW_VALUE_FILTER` (#2126), `RENOR_CAPTURE_BACKGROUND_REFLECT` (#2084), `RENOR_CAPTURE_EVOLVE_NEIGHBORS` (#2147), `RENOR_CAPTURE_NOTE_LINKS` (#2149), `RENOR_OBSERVATION_NOTES` (#2152). Each is described in the environment variables reference.
+- Six opt-in research levers, all off by default, with the unset behaviour byte-identical. `get_context`: `RENOR_ANSWER_CITATION_LOCK` keeps only citable memories (#2138). Capture: `RENOR_CAPTURE_LOW_VALUE_FILTER` (#2126), `RENOR_CAPTURE_BACKGROUND_REFLECT` (#2084), `RENOR_CAPTURE_EVOLVE_NEIGHBORS` (#2147), `RENOR_CAPTURE_NOTE_LINKS` (#2149), `RENOR_OBSERVATION_NOTES` (#2152). Each is described in the environment variables reference.
 - Usage rows carry an optional deployment label, `cloud` or `self-hosted` (#2112).
 
 ### Changed
