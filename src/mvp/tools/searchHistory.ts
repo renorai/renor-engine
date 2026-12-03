@@ -1,7 +1,8 @@
 import * as z from 'zod';
 import { searchHistory, HistoryUnavailableError, HISTORY_DISCLAIMER } from '../history.js';
 import { markToolRefusal } from '../../toolRefusal.js';
-import { refusalResult, toolError } from './shared.js';
+import { log, refusalResult, toolError } from './shared.js';
+import { sanitizeErrorMessage } from '../sanitize.js';
 import type { ToolContext } from './setup.js';
 
 /** Registers search_history. */
@@ -23,11 +24,13 @@ export function registerSearchHistoryTool(ctx: ToolContext): void {
       if (err instanceof HistoryUnavailableError) {
         // Bounded, explicit, fail-closed: the configured history is unusable,
         // but fact memory is untouched and the service stays up.
+        // The full message stays with the operator; the client gets it with host paths redacted.
+        log.error('search_history_unavailable', { detail: err.message.slice(0, 300) }, err);
         return markToolRefusal(refusalResult({
           ok: false,
           configured: true,
           error: 'history-not-available',
-          detail: err.message.slice(0, 300),
+          detail: sanitizeErrorMessage(err).slice(0, 300),
           results: [],
           disclaimer: HISTORY_DISCLAIMER,
         }), 'capability_unavailable');

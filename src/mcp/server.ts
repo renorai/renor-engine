@@ -28,7 +28,7 @@ import type { EmbeddingProvider } from '../embeddings/types';
 import { createStdioHiveTools, HIVE_TOOLS } from './hive';
 import { hiveIdentity } from '../memory/sourceName';
 import { isZodError, mapInvalidParams } from './requestErrors';
-import { escapeInvisibleControls } from '../mvp/sanitize';
+import { escapeInvisibleControls, sanitizeErrorMessage } from '../mvp/sanitize';
 import { matchingCurrentFactHits } from '../retrieval/factsFirst';
 import { HANDOFF_ARG_DESCRIPTIONS, HANDOFF_TOOL_DESCRIPTION, HANDOFF_TOOL_NAME, handoffNoteEnabled, runHandoffTool, startHandoffSweep } from '../memory/handoff';
 import { ENGINE_VERSION } from '../buildIdentity';
@@ -87,7 +87,7 @@ export function createMcpTools(
       });
       return null;
     } catch (err) {
-      const detail = err instanceof Error ? err.message : String(err);
+      const detail = sanitizeErrorMessage(err);
       return { warning: 'memory-saved-but-index-refresh-failed', detail: detail.slice(0, 300) };
     }
   };
@@ -267,7 +267,7 @@ export function createMcpTools(
         return presentLedgerEvents([...fts, ...named], isLedger)
           .map(hit => ({ ...hit, notePath: clientPath(config.vaultPath, hit.notePath) }));
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
+        const message = sanitizeErrorMessage(err);
         return { ok: false, error: 'fts-query', detail: message.slice(0, 200), results: [] };
       }
     },
@@ -591,7 +591,7 @@ export function registerMcpHandlers(
         const text = escapeInvisibleControls(JSON.stringify(await learning.sharingTool(parsed.data, askThrough(server))));
         return { content: [{ type: 'text', text }] };
       } catch (err) {
-        return { content: [{ type: 'text', text: escapeInvisibleControls(`Error: ${err instanceof Error ? err.message : String(err)}`) }], isError: true };
+        return { content: [{ type: 'text', text: escapeInvisibleControls(`Error: ${sanitizeErrorMessage(err)}`) }], isError: true };
       }
     }
     // Legacy mode answers as before: the hosted names have no handler there (whats_new only for a named connection).
@@ -619,7 +619,7 @@ export function registerMcpHandlers(
       return learning ? learning.withNotice(reply) : reply;
     } catch (err) {
       usage?.call(name, Date.now() - started, false, errorClassOf(err));
-      return { content: [{ type: 'text', text: escapeInvisibleControls(`Error: ${err instanceof Error ? err.message : String(err)}`) }], isError: true };
+      return { content: [{ type: 'text', text: escapeInvisibleControls(`Error: ${sanitizeErrorMessage(err)}`) }], isError: true };
     }
   });
 }

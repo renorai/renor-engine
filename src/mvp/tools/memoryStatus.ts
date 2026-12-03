@@ -14,8 +14,8 @@ import { inferredReplacements } from '../../memorymap/replacements.js';
 /** Registers memory_status. */
 export function registerMemoryStatusTool(ctx: ToolContext): void {
   const { db, config, engine, digests, toolProfile, jsonResult, server, mapContext } = ctx;
-  // The capture_features field is in the advertised schema only where a server capture feature is on when the server is built,
-  // so the tool list of a workspace without them is what it always was (the same rule as pending_rule_notes above).
+  // Keep capture_features out of the advertised schema for reply-only flags (rule approvals, session index and capture server),
+  // so switching those flags on leaves tools/list byte-identical; the loose schema still permits the reply to report them.
   const captureSchemaOn = saveMomentMode() !== 'off' || envFlagOn('RENOR_STATUS_LEDGER') || pinnedRulesEnabled();
   server.registerTool('memory_status', {
     title: 'Index statistics',
