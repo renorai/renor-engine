@@ -354,7 +354,8 @@ export function undoHostedImport(ctx: MemoryMapContext, batchId: string) {
       const creatorUndone = all.some(other => other.batchId !== batchId && other.state === 'undone'
         && other.created.some(item => item.relPath === note.relPath && item.hash === note.hash));
       const heldElsewhere = all.some(other => other.batchId !== batchId && other.state === 'applied'
-        && other.reasserted?.some(item => !item.retired && item.relPath === note.relPath && item.hash === note.hash));
+        && (other.reasserted?.some(item => !item.retired && item.relPath === note.relPath && item.hash === note.hash)
+          || other.created.some(item => !item.retired && item.relPath === note.relPath && item.hash === note.hash)));
       if (creatorUndone && !heldElsewhere) {
         const target = inspectUndoTarget(ctx, note.relPath);
         if (target.state === 'preserved') { preserved.push(note.relPath); continue; }

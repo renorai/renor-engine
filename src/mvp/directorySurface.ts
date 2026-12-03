@@ -3,9 +3,11 @@
  * never gets (server.ts HIVE_TOOLS).
  *
  * The directory rules ask a submitter to confirm that tool descriptions contain no instructions about model behaviour or other
- * tools. The descriptions in server.ts guide a named agent ("Call this before substantive work", "say you have no memory of it"),
+ * tools. The descriptions in server.ts guide a named agent ("Call this before substantive work", "look in your other sources"),
  * which those agents rely on, so they stay as they are; a directory client is listed these instead, which say what each tool does
- * and returns. The listing is the only difference: a call runs the same code whichever text the client read.
+ * and returns. The listing is the only difference in what a call does: it runs the same code whichever text the client read. One
+ * line of one reply differs in wording only: get_context on an empty workspace keeps the note a directory client has always read
+ * (whatsNew.ts DIRECTORY_EMPTY_WORKSPACE_NOTE), while other connections read the one issue #2539 reworded.
  */
 import { MAX_STATEMENT_LENGTH } from '../memory/limits';
 

@@ -87,6 +87,8 @@ export interface AgentContextOptions {
    * that they count against max_tokens with the rest of it.
    */
   trailer?: () => Record<string, unknown>;
+  /** A notice included only for a genuine no-match read, and only when the whole response budget can hold it. */
+  noMatchNotice?: string;
 }
 
 export interface AgentContextFact {
@@ -398,14 +400,18 @@ export function rankCandidateFacts(facts: CurrentFact[], query: string, requestS
 export const MAX_FACT_OBJECT_LANE_SHARE = 0.35;
 
 /**
- * Appended to a fact object the lane cut, so a reader knows it is a prefix and where the rest is: the agent
- * reads the whole fact with `read_memory` or `lookup_entity`.
+ * Appended to a fact object the lane cut, so a reader knows it is a prefix and where the rest is: a fact has no
+ * `read_memory` id and `lookup_entity` returns no value, so the agent reads the whole value with `retrieve_memory`
+ * called with this fact's subject and predicate.
  */
-export const TRUNCATION_MARKER = '… [truncated — read the rest with read_memory or lookup_entity]';
+export const TRUNCATION_MARKER = '… [truncated — read the whole value with retrieve_memory, passing this fact\'s subject and predicate]';
 
-export function capFactObject(object: string, maxTokens: number): string {
+/** Appended to a cut correction text, which is memory text: `read_memory` with the item's id returns the rest. */
+export const CORRECTION_TRUNCATION_MARKER = '… [truncated — read the rest with read_memory or lookup_entity]';
+
+export function capFactObject(object: string, maxTokens: number, marker: string = TRUNCATION_MARKER): string {
   if (replyTokens(object) <= maxTokens) return object;
-  const budget = Math.max(1, maxTokens - replyTokens(TRUNCATION_MARKER));
+  const budget = Math.max(1, maxTokens - replyTokens(marker));
   const words = object.split(/\s+/);
   let low = 0;
   let high = words.length;
@@ -420,7 +426,7 @@ export function capFactObject(object: string, maxTokens: number): string {
       high = mid - 1;
     }
   }
-  return (best || cutByCodePoints(object, budget)) + TRUNCATION_MARKER;
+  return (best || cutByCodePoints(object, budget)) + marker;
 }
 
 /** Whether a listed fact's object is `value`, or the prefix of it the lane cut (a cut object carries TRUNCATION_MARKER). */
@@ -1521,7 +1527,7 @@ function bindCorrections(
       const wordsOnly = correction.reason.split('+').every(reason => WORD_MATCH_REASONS.includes(reason));
       item = {
         ...correction,
-        ...(replyTokens(correction.text) > share ? { text: capFactObject(correction.text, share) } : {}),
+        ...(replyTokens(correction.text) > share ? { text: capFactObject(correction.text, share, CORRECTION_TRUNCATION_MARKER) } : {}),
         ...(wordsOnly ? { reason: `${correction.reason}+replacement` } : {}),
       };
     }
@@ -1942,7 +1948,7 @@ export async function buildAgentContext(
       ...(rankedBy ? { rankedBy } : {}),
       memories: kept.memories,
       // A fact object the lane cut is a cut the reply says it made, whatever the budget did: the agent reads the
-      // rest of that fact with read_memory or lookup_entity (the object itself carries TRUNCATION_MARKER).
+      // rest of that fact with retrieve_memory (the object itself carries TRUNCATION_MARKER).
       truncated: kept.truncated || factObjectCut,
       maxTokens,
       ...(notice ? { notice } : {}),
@@ -1983,6 +1989,10 @@ export async function buildAgentContext(
     }
 
     if (unfinishedEvidence) body.evidence = unfinishedEvidence;
+    if (options.noMatchNotice && query && candidateFacts.length === 0 && candidateMemories.length === 0
+      && !keywordFailed && !degraded.includes('keyword')) {
+      body.notice = [typeof body.notice === 'string' ? body.notice : '', options.noMatchNotice].filter(Boolean).join(' ');
+    }
     return Object.assign(body, trailer);
   };
 
@@ -2177,6 +2187,15 @@ export async function buildAgentContext(
   reply.memories = compactObservedMemories(observationsAfterTiedMemories(reply.memories as AgentContextMemory[]));
   // Last, once the order and the pairs are settled on the full items, which say how they were found.
   if (lean) reply.memories = (reply.memories as AgentContextMemory[]).map(asLean);
+  // A no-match notice is useful only when the response budget can hold it. It was charged as fixed response content above;
+  // if another fixed field (most commonly a long echoed query) still makes the response too large, omit the notice rather
+  // than making this additive guidance exceed max_tokens.
+  if (options.noMatchNotice && typeof reply.notice === 'string' && reply.notice.includes(options.noMatchNotice)
+    && replyTokens(JSON.stringify(reply)) > maxTokens) {
+    const without = reply.notice.slice(0, -(options.noMatchNotice.length + (reply.notice === options.noMatchNotice ? 0 : 1)));
+    if (without) reply.notice = without;
+    else delete reply.notice;
+  }
   // Last: the dated outline takes only the room the finished reply leaves (capped at its own budget), so the closest match
   // the relevance contract keeps is never crowded out by it, and the whole reply still holds max_tokens.
   if (outlinePool.length > 0) {

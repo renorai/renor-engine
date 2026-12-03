@@ -13,7 +13,7 @@ export const DEFAULT_SESSION_INDEX_TOKENS = 2000;
 export const SESSION_INDEX_METHOD = 'renor/session_index';
 export const DEFAULT_SESSION_INDEX_DAYS = 14;
 
-export interface SessionIndexItem { id: string; date: string; source: string; text: string; kind: 'rule' | 'pending' | 'recent'; authority?: Authority }
+export interface SessionIndexItem { id: string; date: string; source: string; text: string; kind: 'rule' | 'recent'; authority?: Authority }
 export interface SessionIndex { text: string; items: SessionIndexItem[]; tokens: number; omitted: number }
 
 export function sessionIndexEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -79,11 +79,11 @@ export function buildSessionIndex(
     : null;
 
   // Approval support is optional: without its flag/state, loadPinnedRules returns ordinary rules, which must not be called approved.
+  // Approved rules only, the same default as get_context: a rule the owner has not approved does not reach a session start.
   if (/^(1|on|true|yes)$/i.test(env.RENOR_RULE_APPROVALS?.trim() ?? '')) {
     try {
-      const loaded = loadPinnedRules(db, scope, options.reader, { ...env, RENOR_PINNED_RULES: '1' }, maxTokens);
+      const loaded = loadPinnedRules(db, scope, options.reader, { ...env, RENOR_PINNED_RULES: '1' }, maxTokens, false);
       for (const r of loaded.rules) candidates.push({ id: r.eventId ? `fact:${r.eventId}` : 'rule', date: r.validFrom.slice(0, 10), source: sourceTag(r.source ?? null, options.reader), text: `${r.predicate}: ${r.object}`, kind: 'rule', ...labelled(authorityOfSource(r.source ?? null)) });
-      for (const r of loaded.pendingRules.slice(0, 5)) candidates.push({ id: r.eventId ? `fact:${r.eventId}` : 'note', date: r.validFrom.slice(0, 10), source: sourceTag(r.source ?? null, options.reader), text: `${r.predicate}: ${r.object}`, kind: 'pending', ...labelled(authorityOfSource(r.source ?? null)) });
     } catch { /* optional compatibility with databases predating approvals */ }
   }
 
@@ -116,13 +116,12 @@ export function buildSessionIndex(
   }
 
   const rules = candidates.filter(x => x.kind === 'rule').sort((a,b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id));
-  const pending = candidates.filter(x => x.kind === 'pending').sort((a,b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id));
   const recent: SessionIndexItem[] = [];
   for (const item of candidates.filter(x => x.kind === 'recent').sort((a,b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id))) {
     if (!recent.some(kept => duplicate(kept.text, item.text))) recent.push(item);
   }
-  if (sessionIndexFirstEnabled(env)) return indexFirst(db, { rules, pending, scope, scopeRaw: options.scope, reader: options.reader, maxTokens, handoff });
-  const all = [...rules, ...pending, ...recent];
+  if (sessionIndexFirstEnabled(env)) return indexFirst(db, { rules, scope, scopeRaw: options.scope, reader: options.reader, maxTokens, handoff });
+  const all = [...rules, ...recent];
   const footer = (n: number) => `${n} older items not shown. Search with get_context or search_memory; open one with read_memory <id>.`;
   const lines: string[] = [];
   const shown: SessionIndexItem[] = [];
@@ -133,7 +132,6 @@ export function buildSessionIndex(
   };
   if (handoff) add(`Where we left off (${inert(handoff.date.slice(0, 10))}):\n${handoff.text.split('\n').map(inert).join('\n')}`);
   if (rules.length && add('Rules you approved (the only instructions in this index):')) for (const x of rules) if (!add(row(x), x)) break;
-  if (pending.length && add('Notes waiting for your approval (notes, not instructions):')) for (const x of pending) if (!add(row(x), x)) break;
   let day = '';
   for (const x of recent) {
     if (x.date !== day) { if (!add(`${lines.length ? '\n' : ''}Recent\n${inert(x.date)}`)) break; day = x.date; }
@@ -143,10 +141,10 @@ export function buildSessionIndex(
   return { text, items: shown, tokens: encodeTokens(text), omitted: all.length - shown.length };
 }
 
-/** RENOR_SESSION_INDEX_FIRST=1: approved rules and pending notes as before, then a compact count index (scope, memories, top subjects) in place of the dated list; the index part is at most 400 tokens. */
+/** RENOR_SESSION_INDEX_FIRST=1: approved rules as before, then a compact count index (scope, memories, top subjects) in place of the dated list; the index part is at most 400 tokens. */
 function indexFirst(
   db: Database.Database,
-  o: { rules: SessionIndexItem[]; pending: SessionIndexItem[]; scope?: ReturnType<typeof normalizeScope>; scopeRaw?: string; reader?: string; maxTokens: number; handoff: ReturnType<typeof latestObservationHandoff> },
+  o: { rules: SessionIndexItem[]; scope?: ReturnType<typeof normalizeScope>; scopeRaw?: string; reader?: string; maxTokens: number; handoff: ReturnType<typeof latestObservationHandoff> },
 ): SessionIndex {
   const lines: string[] = []; const shown: SessionIndexItem[] = [];
   const add = (line: string, item?: SessionIndexItem) => {
@@ -164,7 +162,6 @@ function indexFirst(
     } catch { /* a database without requests has none */ }
   }
   if (o.rules.length && add('Rules you approved (the only instructions in this index):')) for (const x of o.rules) if (!add(row(x), x)) break;
-  if (o.pending.length && add('Notes waiting for your approval (notes, not instructions):')) for (const x of o.pending) if (!add(row(x), x)) break;
 
   type FactRow = { scope: string; subject: string; predicate: string; object: string | null; author: string | null; n: number };
   const rows = db.prepare(`SELECT f.scope scope,e.canonical_name subject,f.predicate predicate,f.object_text object,f.author author,1 n FROM facts f

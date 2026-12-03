@@ -14,6 +14,7 @@ import {
   MAX_FACT_OBJECT_LANE_SHARE,
   FACTS_BUDGET_SHARE,
   TRUNCATION_MARKER,
+  CORRECTION_TRUNCATION_MARKER,
   capFactObject,
   scoreFactRelevance,
   rankCandidateFacts,
@@ -336,5 +337,23 @@ describe('capFactObject on an object with no whitespace (issue #2514)', () => {
     for (let budget = 20; budget <= 40; budget++) {
       expect(loneSurrogate.test(capFactObject('😀'.repeat(400), budget))).toBe(false);
     }
+  });
+});
+
+describe('the marker on a cut fact object names a tool that returns the value (issue #2622)', () => {
+  it('points a cut fact at retrieve_memory, and keeps read_memory for cut memory text', async () => {
+    const { put, getContext } = createWorkspace();
+    const body = Array.from({ length: 380 }, (_, i) => `step${i}`).join(' ') + ' FINAL-ANSWER-TOKEN';
+    await put('release_runbook', 'procedure', body, 'project:renor');
+    const result = await getContext('release runbook procedure', { maxTokens: 400 });
+    const fact = result.facts[0];
+    expect(fact.object.endsWith(TRUNCATION_MARKER)).toBe(true);
+    expect(TRUNCATION_MARKER).toContain('retrieve_memory');
+    // Neither tool can return a fact's value, so a cut fact must not send the agent to them.
+    expect(TRUNCATION_MARKER).not.toContain('read_memory');
+    expect(TRUNCATION_MARKER).not.toContain('lookup_entity');
+    // A cut memory text is read with read_memory and the item's id.
+    expect(CORRECTION_TRUNCATION_MARKER).toContain('read_memory');
+    expect(capFactObject('word '.repeat(2000), 50, CORRECTION_TRUNCATION_MARKER).endsWith(CORRECTION_TRUNCATION_MARKER)).toBe(true);
   });
 });

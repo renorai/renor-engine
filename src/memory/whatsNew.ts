@@ -238,7 +238,16 @@ export function readWhatsNew(db: Database.Database, args: {
 }
 
 /** The one line an empty workspace adds to get_context and whats_new; it goes with the first save. */
-export const EMPTY_WORKSPACE_NOTE = 'Renor is empty. Save decisions, root causes and corrections with remember before you finish.';
+export const EMPTY_WORKSPACE_NOTE = 'Renor is empty: it knows nothing yet, so answer from your other sources (this conversation, earlier chats, files). Save with remember what the user tells you that should outlive this chat (facts, decisions, corrections) as it comes up.';
+
+/**
+ * The same line as a directory connection (a claude.ai or chatgpt.com connector) reads it in get_context: the text it had
+ * before issue #2539 reworded the note above, kept byte for byte so that nothing a directory connection sees changed.
+ */
+export const DIRECTORY_EMPTY_WORKSPACE_NOTE = 'Renor is empty. Save decisions, root causes and corrections with remember before you finish.';
+
+/** The empty-workspace note before issue #2539, also used by the off path. */
+export const LEGACY_EMPTY_WORKSPACE_NOTE = DIRECTORY_EMPTY_WORKSPACE_NOTE;
 
 /** True while the workspace holds no note and no fact. Both lookups stop at the first row. */
 export function workspaceIsEmpty(db: Database.Database): boolean {

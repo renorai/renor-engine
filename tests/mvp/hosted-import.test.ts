@@ -157,6 +157,22 @@ describe.skipIf(HTTP_SERVER_UNSUPPORTED)('hosted vault import over authenticated
     // Starts a service, completes an OAuth login and makes ~12 MCP calls: on a busy gate slot that outruns vitest's 5 s default.
   }, 30_000);
 
+  it('keeps a note that a later applied re-import created when only a newer re-assertion is undone', async () => {
+    const t = await tenant();
+    try {
+      const previewA = await call(t.client, 'preview_import', { label: 'fixture', files: fixtureFiles });
+      expect(await call(t.client, 'apply_import', { batchId: previewA.batchId })).toMatchObject({ notesWritten: 2 });
+      await call(t.client, 'undo_import', { batchId: previewA.batchId });
+      const previewC = await call(t.client, 'preview_import', { label: 'fixture', files: fixtureFiles });
+      expect(await call(t.client, 'apply_import', { batchId: previewC.batchId })).toMatchObject({ notesWritten: 2 });
+      const previewD = await call(t.client, 'preview_import', { label: 'fixture', files: fixtureFiles });
+      expect(await call(t.client, 'apply_import', { batchId: previewD.batchId })).toMatchObject({ notesUnchanged: 2 });
+
+      expect(await call(t.client, 'undo_import', { batchId: previewD.batchId })).toMatchObject({ retired: 0 });
+      expect((await call(t.client, 'search_text', { query: 'Silverpine' })).results).toHaveLength(1);
+    } finally { await t.client.close(); }
+  }, 30_000);
+
   it('continues undoing a creator batch when a re-asserted note is gone', async () => {
     const t = await tenant();
     try {

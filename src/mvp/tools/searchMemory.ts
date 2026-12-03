@@ -17,7 +17,8 @@ import { markRetrieved } from '../../callPhases.js';
 import { withReplacements } from '../../memorymap/replacements.js';
 import { labelMemoryText } from '../hiddenSpans.js';
 import { searchItems } from '../readUsefulness.js';
-import { EVENTS_HITS, DIGEST_HITS, SPAN_HITS, EVIDENCE_WAIT_STATES, EVIDENCE_DAILY_CAP_STATE, markStoredHit, SearchHit, shortScore, toolError, searchResult, callOrigin } from './shared.js';
+import { EVENTS_HITS, DIGEST_HITS, SPAN_HITS, EVIDENCE_WAIT_STATES, EVIDENCE_DAILY_CAP_STATE, markStoredHit, SearchHit, shortScore, toolError, searchResult, callOrigin, isDirectoryCall } from './shared.js';
+import { withOtherSourcesNotice } from '../otherSources.js';
 import { layeredScopeEnabled, layeredView, layerItems } from '../layeredScope.js';
 import { parseDateRange, filterByDateRange } from '../dateRange.js';
 import type { ToolContext } from './setup.js';
@@ -133,7 +134,13 @@ export function registerSearchMemoryTool(ctx: ToolContext): void {
           return floored && served.items.length === 0 ? { ...served, relevant: false } : served;
         });
       }
-      return searchResult(body, result, withSchemas);
+      // RENOR_OTHER_SOURCES_NOTE (otherSources.ts): a search that ran and lists no hit. By meaning: no hit and no relevant fact
+      // named beside the page. With semantic search unavailable or rebuilding: the keyword search above ran and found nothing.
+      const noHit = args.query.trim() !== '' && Array.isArray(result.hits) && result.hits.length === 0 && (body.ok
+        ? (result.relevance as { relevant?: boolean } | undefined)?.relevant !== true
+        : keyword?.ok === true);
+      const forDirectory = ctx.directory || isDirectoryCall(extra?.requestInfo?.headers, config);
+      return searchResult(body, withOtherSourcesNotice(db, result, ctx.otherSources && !forDirectory && noHit), withSchemas);
     } catch (err) {
       return toolError(err);
     }

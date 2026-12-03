@@ -1,5 +1,5 @@
 import * as z from 'zod';
-import { WHATS_NEW_LIMIT, readWhatsNew, whatsNewPageFromEnv, workspaceIsEmpty, EMPTY_WORKSPACE_NOTE } from '../../memory/whatsNew.js';
+import { WHATS_NEW_LIMIT, readWhatsNew, whatsNewPageFromEnv, workspaceIsEmpty, EMPTY_WORKSPACE_NOTE, LEGACY_EMPTY_WORKSPACE_NOTE } from '../../memory/whatsNew.js';
 import { OUT_WHATS_NEW } from '../outputSchemas.js';
 import { omittedWhenBlank, SCOPE_ARG, hiveAgentOf, toolError } from './shared.js';
 import type { ToolContext } from './setup.js';
@@ -32,7 +32,8 @@ export function registerWhatsNewTool(ctx: ToolContext): void {
         cursor: args.cursor,
         limit: args.limit ?? whatsNewPageFromEnv(),
       });
-      return jsonResult(workspaceIsEmpty(db) ? { ...feed, items: [{ kind: 'note', at: feed.as_of, source: 'renor', scope: null, summary: EMPTY_WORKSPACE_NOTE }, ...feed.items] } : feed);
+      const emptyNote = ctx.otherSources ? EMPTY_WORKSPACE_NOTE : LEGACY_EMPTY_WORKSPACE_NOTE;
+      return jsonResult(workspaceIsEmpty(db) ? { ...feed, items: [{ kind: 'note', at: feed.as_of, source: 'renor', scope: null, summary: emptyNote }, ...feed.items] } : feed);
     } catch (err) {
       return toolError(err);
     }

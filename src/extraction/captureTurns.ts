@@ -37,6 +37,8 @@ import {
 export const CAPTURE_SOURCE = 'capture-server';
 export const CAPTURE_WRITER = 'renor-capture-server';
 export const CAPTURE_CLIENT = 'claude-code-hook/1';
+/** Every client name a capture body may carry: the Claude Code hook and the OpenCode plugin post the same shape. */
+export const CAPTURE_CLIENTS: readonly string[] = [CAPTURE_CLIENT, 'opencode-plugin/1'];
 /** Outages and repeated content failures pause paid capture calls for this long. */
 export const CAPTURE_COOLDOWN_MS = 30_000;
 const CONTENT_FAILURE_LIMIT = 3;
@@ -115,7 +117,7 @@ const normalise = (text: string): string => text.toLowerCase().replace(/[^\p{L}\
 export function parseDelta(body: unknown): Delta | null {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
   const b = body as Record<string, unknown>;
-  if (b.client !== CAPTURE_CLIENT) return null;
+  if (typeof b.client !== 'string' || !CAPTURE_CLIENTS.includes(b.client)) return null;
   if (typeof b.session !== 'string' || !/^[0-9a-f]{12}$/.test(b.session)) return null;
   if (!Number.isSafeInteger(b.turn_index) || (b.turn_index as number) < 0) return null;
   if (!Array.isArray(b.messages) || b.messages.length < 1 || b.messages.length > MAX_MESSAGES) return null;

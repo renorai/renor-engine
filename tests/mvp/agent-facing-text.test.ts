@@ -174,9 +174,13 @@ describe.skipIf(HTTP_SERVER_UNSUPPORTED)('the server instructions ask for a read
     expect(instructions).toMatch(/reading once at the start is not enough/);
   });
 
-  it('keeps the why next to the board: decisions, root causes and corrections, not status', () => {
-    expect(instructions).toMatch(/Renor is the place for the why, next to your board or tracker, not a copy of it/);
-    expect(instructions).toMatch(/save decisions with their reason, root causes and corrections, not status, progress or event logs/);
+  it('keeps the why and what the user tells once next to the board: decisions, root causes, corrections and stated facts, not status', () => {
+    expect(instructions).toMatch(/Renor is the place for the why and for what the user tells you once, next to your board or tracker, not a copy of it/);
+    // Issue #2539: a fact the user states is on the list of what an agent saves on its own, with its specific value.
+    expect(instructions).toContain(
+      'save decisions with their reason, root causes, corrections and the facts the user states that should outlive this chat (the specific value: a name, a port, a date), not status, progress or event logs.',
+    );
+    expect(instructions).not.toContain('root causes and corrections, not status');
     // What the user asks to have remembered is still saved: the rule is about what an agent logs on its own.
     expect(instructions).toMatch(/To save anything, call remember with one argument, statement/);
     expect(instructions).toContain('When the user says to remember or save something, they mean this tool, not your own memory.');

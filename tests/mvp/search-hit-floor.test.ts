@@ -8,6 +8,7 @@ import { loadMvpConfig } from '../../src/mvp/config';
 import { createMvpApp } from '../../src/mvp/server';
 import { EvalHashEmbeddingProvider } from '../../src/eval/hashEmbedding';
 import { SEARCH_RELEVANCE_GUIDANCE, warmFactVectors } from '../../src/mvp/contextRelevance';
+import { OTHER_SOURCES_NOTICE } from '../../src/mvp/otherSources';
 import { SESSION_EXPAND_REASON } from '../../src/retrieval/orchestrator';
 import type { EmbeddingProvider } from '../../src/embeddings/types';
 import { CALIBRATED_BAR, CalibratedIdentityProvider } from '../helpers/calibratedIdentityProvider';
@@ -220,8 +221,12 @@ describe.skipIf(HTTP_SERVER_UNSUPPORTED)('operator floor', () => {
       const { hits: _a, floor: _b, ...rest } = body;
       const { hits: _c, floor: _d, ...restAll } = all;
       delete rest.relevance; delete restAll.relevance;
+      // A page the floor left empty says so (RENOR_OTHER_SOURCES_NOTE, on by default): that one field, exactly, and only then.
+      expect(rest.notice, `floor ${floor}`).toBe(expected.length === 0 ? OTHER_SOURCES_NOTICE : undefined);
+      delete rest.notice;
       expect(rest, `floor ${floor}`).toEqual(restAll);
     }
+    expect(floors.some(floor => all.hits.every(h => h.similarity !== undefined && h.similarity < floor))).toBe(true);
   }, 120_000);
 
   it('withholds a positive chunk verdict when an operator floor removes its match', async () => {

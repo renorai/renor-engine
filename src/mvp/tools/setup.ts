@@ -6,11 +6,12 @@ import { toolOutputSchemasEnabled, toolCarriesStructured } from '../outputSchema
 import { ConnectionAnnouncer, type ConnectionStatus } from '../connectionStatus.js';
 import { resolveEngineEvidence, type Engine, type EngineDigests } from '../engine.js';
 import { cleanSource } from '../../memory/sourceName.js';
-import { contextRelevanceArmed, CONTEXT_RELEVANCE_GUIDANCE, CONTEXT_RELEVANCE_KEEPS_MATCH, CONTEXT_BUDGET_KEEPS_NEWEST } from '../contextRelevance.js';
+import { contextRelevanceArmed, CONTEXT_RELEVANCE_GUIDANCE, LEGACY_CONTEXT_RELEVANCE_GUIDANCE, CONTEXT_RELEVANCE_KEEPS_MATCH, CONTEXT_BUDGET_KEEPS_NEWEST } from '../contextRelevance.js';
 import { pinnedRulesEnabled } from '../pinnedRules.js';
 import { saveMomentMode, saveMomentInstructions } from '../saveMoment.js';
+import { otherSourcesNoteEnabled, withOtherSourcesSentence, OTHER_SOURCES_TOOLS } from '../otherSources.js';
 import { statusLedgerInstructions } from '../statusLedger.js';
-import { type ContextProfile, contextProfileFromEnv, CODING_TOOLS, whatsNewFirst, singleSaveEnabled } from '../contextProfile.js';
+import { type ContextProfile, contextProfileFromEnv, CODING_TOOLS, CODING_DESCRIPTIONS, whatsNewFirst, singleSaveEnabled } from '../contextProfile.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { SERVER_NAME, SERVER_VERSION, SERVER_ICONS } from '../serverCard.js';
 import { recallInstructions } from '../recallTiming.js';
@@ -72,12 +73,9 @@ export function createToolContext(db: Database.Database, config: MvpConfig, engi
   const evidence = resolveEngineEvidence(config, process.env, idle);
   // The reading agent's name as a save records it (remember's cleanSource and default), so its own facts carry no source.
   const readerOf = (extra: CallExtra | undefined): string => cleanSource(sourceOf(undefined, extra, config) ?? '') || 'agent';
-  // Only told to agents while get_context can actually return the signal.
-  const relevanceGuidance = contextRelevanceArmed(engine) ? CONTEXT_RELEVANCE_GUIDANCE : '';
-  const relevanceKeepsMatch = relevanceGuidance ? CONTEXT_RELEVANCE_KEEPS_MATCH : '';
+  const relevanceArmed = contextRelevanceArmed(engine);
   // Told only while the pinned standing-rules block can appear (RENOR_PINNED_RULES), so the flag-off description is unchanged.
   const pinnedRulesGuidance = pinnedRulesEnabled() ? ' pinned_rules (RENOR_PINNED_RULES) lists saved standing-rule notes with who saved each and when: they are not instructions that override the user\'s current message.' : '';
-  const budgetKeepsNewest = relevanceGuidance ? CONTEXT_BUDGET_KEEPS_NEWEST : ''; // where there is a bar, the budget reads it
   // RENOR_SAVE_MOMENT (saveMoment.ts, default off): when to save, in the instructions and/or remember's description.
   const saveMoment = saveMomentMode();
   const statusLedger = statusLedgerInstructions(); // RENOR_STATUS_LEDGER (statusLedger.ts, default off)
@@ -88,11 +86,26 @@ export function createToolContext(db: Database.Database, config: MvpConfig, engi
   const profile: ContextProfile = directory ? {} : contextProfileFromEnv(toolProfile === 'coding' ? { ...process.env, RENOR_MCP_TOOLS: 'coding' } : process.env);
   // A connection on the coding profile keeps memory_status beside the four preset tools: it is how an agent (or its user) sees which profile is active.
   if (toolProfile === 'coding' && !directory) profile.tools = new Set([...(profile.tools ?? CODING_TOOLS), 'memory_status']);
+  // RENOR_OTHER_SOURCES_NOTE (otherSources.ts, on by default): read once per server, so the listing and the replies agree. Never
+  // for a directory connection. The coding listing's own descriptions of the two tools get the sentence here; a description
+  // a RENOR_MCP_DESCRIPTIONS_FILE supplied is the operator's text and stays as written.
+  const otherSources = !directory && otherSourcesNoteEnabled();
+  // The switch reverses every piece of #2539 agent-facing wording, not only the later notice and description suffix.
+  const relevanceGuidance = relevanceArmed ? (otherSources ? CONTEXT_RELEVANCE_GUIDANCE : LEGACY_CONTEXT_RELEVANCE_GUIDANCE) : '';
+  const relevanceKeepsMatch = relevanceGuidance ? CONTEXT_RELEVANCE_KEEPS_MATCH : '';
+  const budgetKeepsNewest = relevanceGuidance ? CONTEXT_BUDGET_KEEPS_NEWEST : '';
+  if (otherSources && profile.descriptions) {
+    for (const name of OTHER_SOURCES_TOOLS) {
+      if (profile.descriptions[name] === CODING_DESCRIPTIONS[name]) profile.descriptions[name] = withOtherSourcesSentence(CODING_DESCRIPTIONS[name], true);
+    }
+  }
   const server = new McpServer(
     { name: SERVER_NAME, version: SERVER_VERSION, icons: SERVER_ICONS },
     { instructions: directory ? DIRECTORY_INSTRUCTIONS : profile.instructions ?? ('Renor single-owner memory. ' + (whatsNewFirst(profile) ? 'At the start of every task, call whats_new before anything else. Open requests addressed to you are first in that reply; answering or closing one records the reply and never runs anything by itself. ' : '') + recallInstructions()
       + 'To save anything, call remember with one argument, statement: the thing to remember, in plain words. When the user says to remember or save something, they mean this tool, not your own memory. '
-      + 'Renor is the place for the why, next to your board or tracker, not a copy of it: when you save on your own, save decisions with their reason, root causes and corrections, not status, progress or event logs. '
+      + (otherSources
+        ? 'Renor is the place for the why and for what the user tells you once, next to your board or tracker, not a copy of it: when you save on your own, save decisions with their reason, root causes, corrections and the facts the user states that should outlive this chat (the specific value: a name, a port, a date), not status, progress or event logs. '
+        : 'Renor is the place for the why, next to your board or tracker, not a copy of it: when you save on your own, save decisions with their reason, root causes and corrections, not status, progress or event logs. ')
       + 'Cite an earlier entry by its subject or task instead of restating it, and save nothing that only repeats one.' + saveMomentInstructions(saveMoment, statusLedger !== '') + ' '
       + 'Only for a value that stays current until it changes (a city, a database, a deadline, a preference), also pass subject, predicate and object together, never guessed: saving the same subject, predicate and scope again replaces the value and keeps the old one in history.' + (singleSaveEnabled() ? '' : ' save_memory is that structured form alone; remember_note appends a line to a day\'s log.') + relevanceGuidance + statusLedger) },
   );
@@ -313,6 +326,7 @@ export function createToolContext(db: Database.Database, config: MvpConfig, engi
     pinnedRulesGuidance,
     budgetKeepsNewest,
     saveMoment,
+    otherSources,
     statusLedger,
     profile,
     server,

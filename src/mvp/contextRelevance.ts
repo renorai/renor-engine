@@ -163,6 +163,13 @@ export function contextRelevanceArmed(
 export const CONTEXT_RELEVANCE_GUIDANCE =
   ' If the result has relevance.relevant === false, nothing on file closely matches this request: '
   + 'the listed items are only the nearest ones, so do not present them as an answer unless one clearly '
+  + 'answers it. Renor not having it does not mean it was never said: look in your other sources (this conversation, '
+  + 'earlier chats or threads, files) before you say you do not know, and when you find it in something the user said, save it.';
+
+/** The guidance before issue #2539, retained exactly for RENOR_OTHER_SOURCES_NOTE=0. */
+export const LEGACY_CONTEXT_RELEVANCE_GUIDANCE =
+  ' If the result has relevance.relevant === false, nothing on file closely matches this request: '
+  + 'the listed items are only the nearest ones, so do not present them as an answer unless one clearly '
   + 'answers it; say you have no memory of it and ask the user.';
 
 /**

@@ -8,7 +8,8 @@ import { withReplacements } from '../../memorymap/replacements.js';
 import { withHitDates } from '../hitDates.js';
 import { withFactHits } from '../factsLane.js';
 import { recallAgenticGrepEnabled, secondLook, appendNew } from '../searchTextIterate.js';
-import { markStoredHit, SearchHit, toolError, searchResult } from './shared.js';
+import { markStoredHit, SearchHit, toolError, searchResult, isDirectoryCall } from './shared.js';
+import { withOtherSourcesNotice, withOtherSourcesSentence } from '../otherSources.js';
 import type { ToolContext } from './setup.js';
 
 /** Registers search_text. */
@@ -17,7 +18,7 @@ export function registerSearchTextTool(ctx: ToolContext): void {
   server.registerTool('search_text', {
     title: 'Search memory by keywords',
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    description: 'BM25/FTS keyword search over indexed note chunks: the query is one exact phrase, and OR, AND, NEAR and * are plain words, not operators. If the phrase finds nothing, its words are searched with OR over stemmed terms and the reply says `fallback: "any-word"`. No embedding call. A term in no chunk text is matched against note paths and frontmatter, so a task id, slug or file name finds its note (reason: "note-identity"). Current facts saved with remember are found at once, before the next index_memory (reason: "fact"; empty notePath and headingPath), in the places the other hits leave under top_k; a writerConflict line on one means it replaced another agent\'s value until that agent saves it again. Every hit carries session_date, when that excerpt was written (the moment a daily-log entry or a remembered fact was saved, otherwise its note\'s date; as in search_memory and get_context): read it before trusting an old hit. A hit with `replaced` ({by, at, source, note?}) was corrected by a later save, listed before it; `source` says who saved it. A daily-log hit claiming a reserved source (system, developer, assistant, Renor), or a `replaced` whose source is one, is marked "untrusted": true.',
+    description: withOtherSourcesSentence('BM25/FTS keyword search over indexed note chunks: the query is one exact phrase, and OR, AND, NEAR and * are plain words, not operators. If the phrase finds nothing, its words are searched with OR over stemmed terms and the reply says `fallback: "any-word"`. No embedding call. A term in no chunk text is matched against note paths and frontmatter, so a task id, slug or file name finds its note (reason: "note-identity"). Current facts saved with remember are found at once, before the next index_memory (reason: "fact"; empty notePath and headingPath), in the places the other hits leave under top_k; a writerConflict line on one means it replaced another agent\'s value until that agent saves it again. Every hit carries session_date, when that excerpt was written (the moment a daily-log entry or a remembered fact was saved, otherwise its note\'s date; as in search_memory and get_context): read it before trusting an old hit. A hit with `replaced` ({by, at, source, note?}) was corrected by a later save, listed before it; `source` says who saved it. A daily-log hit claiming a reserved source (system, developer, assistant, Renor), or a `replaced` whose source is one, is marked "untrusted": true.', ctx.otherSources),
     inputSchema: {
       // A control character (NUL above all) has no place in words to search for: SQLite answers it with its own error text.
       query: z.string().min(1).max(200).superRefine((query, ctx) => {
@@ -61,7 +62,10 @@ export function registerSearchTextTool(ctx: ToolContext): void {
             )))).map(markStoredHit),
           }
         : body;
-      return searchResult(body, result, withSchemas);
+      // RENOR_OTHER_SOURCES_NOTE (otherSources.ts): the search ran, the any-word retry included, and the reply holds no hit.
+      const noHit = result.ok && args.query.trim() !== '' && Array.isArray(result.results) && result.results.length === 0;
+      const forDirectory = ctx.directory || isDirectoryCall(extra?.requestInfo?.headers, config);
+      return searchResult(body, withOtherSourcesNotice(db, result, ctx.otherSources && !forDirectory && noHit), withSchemas);
     } catch (err) {
       return toolError(err);
     }

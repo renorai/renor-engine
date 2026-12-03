@@ -220,7 +220,7 @@ Automatic capture is **off by default**. `~/.renor/capture.json` (or `RENOR_CAPT
   observations with `remember`. It costs one extra agent turn on the user's allowance. **Nothing leaves the machine
   through any new path**: the delta stays in the agent's context and the block text never contains it.
 - `server`: the hook posts a redacted delta to the Renor gateway (`POST /capture/turns`, the gateway origin from
-  `RENOR_MCP_URL`, https or loopback http only). Renor's server calls a Claude model to extract observations. It costs
+  `RENOR_MCP_URL`, else the hosted `https://mcp.renor.cloud`; https or loopback http only). Renor's server calls a Claude model to extract observations. It costs
   Renor, not the user, and needs an opted-in workspace.
 - `alternate` (by session: even hash of the session id is `user`, odd is `server`) and `trial` (a third of sessions each
   `off`, `user`, `server`) assign arms per session, deterministically, for A/B tests.

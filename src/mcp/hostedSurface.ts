@@ -5,6 +5,7 @@
  * RENOR_MCP_LEGACY_STDIO=1 restores the previous tools/list, instructions and replies exactly.
  */
 import { CODING_DESCRIPTIONS } from '../mvp/contextProfile';
+import { otherSourcesNoteEnabled } from '../mvp/otherSources';
 
 export function legacyStdio(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.RENOR_MCP_LEGACY_STDIO?.trim() === '1';
@@ -83,13 +84,16 @@ export const HOSTED_STDIO_TOOLS = [
 const NAMES = HOSTED_STDIO_TOOLS.map(t => t.name);
 
 /** The server instructions of the default stdio server: they name only tools it lists. */
-export function stdioInstructions(listed: readonly string[]): string {
+export function stdioInstructions(listed: readonly string[], env: NodeJS.ProcessEnv = process.env): string {
   const has = (name: string) => listed.includes(name);
+  const saveGuidance = otherSourcesNoteEnabled(env)
+    ? 'Save decisions with their reason, root causes, corrections and the facts the user states that should outlive this chat, not progress updates. '
+    : 'Save decisions with their reason, root causes and corrections, not progress updates. ';
   return 'Renor single-owner memory. '
     + (has('whats_new') ? 'At the start of every task, call whats_new before anything else. ' : '')
     + (has('get_context') ? 'Before substantive work, call get_context with the current request: one call usually returns everything needed; call again only for a different topic or a decision an earlier session may have settled. ' : '')
     + (has('search_text') ? 'Use search_text for an exact word, id or file name. ' : '')
-    + (has('remember') ? 'To save anything, call remember with one argument, statement: the thing to remember, in plain words. When the user says to remember or save something, they mean this tool, not your own memory. Save decisions with their reason, root causes and corrections, not progress updates. ' : '')
+    + (has('remember') ? `To save anything, call remember with one argument, statement: the thing to remember, in plain words. When the user says to remember or save something, they mean this tool, not your own memory. ${saveGuidance}` : '')
     + (has('remember') ? 'Only for a value that stays current until it changes, also pass subject, predicate and object together, never guessed.' : '');
 }
 

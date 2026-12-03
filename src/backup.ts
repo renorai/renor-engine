@@ -48,17 +48,30 @@ function octal(value: number, width: number): string {
   return value.toString(8).padStart(width - 1, '0') + '\0';
 }
 
-function header(name: string, size: number, mtime: number): Buffer {
+// A name ustar cannot hold (over 100 bytes with no split that fits) goes in a PAX extended header (type 'x'),
+// the standard long-name extension; the ustar header itself then carries a short placeholder name.
+function splitName(name: string): { prefix: string; base: string } | null {
+  if (Buffer.byteLength(name) <= 100) return { prefix: '', base: name };
+  const cut = name.lastIndexOf('/', 155);
+  const prefix = cut > 0 ? name.slice(0, cut) : '';
+  const base = cut > 0 ? name.slice(cut + 1) : name;
+  if (!prefix || Buffer.byteLength(prefix) > 155 || Buffer.byteLength(base) > 100) return null;
+  return { prefix, base };
+}
+
+function paxRecord(key: string, value: string): Buffer {
+  const body = Buffer.from(` ${key}=${value}\n`);
+  let len = body.length + 1;
+  while (String(len).length + body.length !== len) len = String(len).length + body.length;
+  return Buffer.concat([Buffer.from(String(len)), body]);
+}
+
+function header(name: string, size: number, mtime: number, type = '0'): Buffer {
   let prefix = '';
   let base = name;
-  if (Buffer.byteLength(name) > 100) {
-    const cut = name.lastIndexOf('/', 155);
-    prefix = cut > 0 ? name.slice(0, cut) : '';
-    base = cut > 0 ? name.slice(cut + 1) : name;
-    if (!prefix || Buffer.byteLength(prefix) > 155 || Buffer.byteLength(base) > 100) {
-      throw new BackupError(`the path is too long to archive: ${name}`);
-    }
-  }
+  const split = splitName(name);
+  if (split) ({ prefix, base } = split);
+  else if (type === '0') throw new BackupError(`the path is too long to archive: ${name}`);
   const h = Buffer.alloc(512);
   h.write(base, 0, 100);
   h.write(octal(0o644, 8), 100);
@@ -67,7 +80,7 @@ function header(name: string, size: number, mtime: number): Buffer {
   h.write(octal(size, 12), 124);
   h.write(octal(mtime, 12), 136);
   h.write('        ', 148);
-  h.write('0', 156);
+  h.write(type, 156);
   h.write('ustar\0', 257);
   h.write('00', 263);
   h.write(prefix, 345, 155);
@@ -81,6 +94,17 @@ function tarPack(entries: { name: string; data: Buffer }[]): Buffer {
   const mtime = Math.floor(Date.now() / 1000);
   const parts: Buffer[] = [];
   for (const { name, data } of entries) {
+    if (!splitName(name)) {
+      const rec = paxRecord('path', name);
+      parts.push(
+        header('PaxHeader/long-name', rec.length, mtime, 'x'),
+        rec,
+        Buffer.alloc((512 - (rec.length % 512)) % 512),
+      );
+      const short = `long-${sha(Buffer.from(name)).slice(0, 16)}`;
+      parts.push(header(short, data.length, mtime), data, Buffer.alloc((512 - (data.length % 512)) % 512));
+      continue;
+    }
     parts.push(header(name, data.length, mtime), data, Buffer.alloc((512 - (data.length % 512)) % 512));
   }
   parts.push(Buffer.alloc(1024));
@@ -96,6 +120,7 @@ function cstr(buf: Buffer, from: number, len: number): string {
 function tarUnpack(tar: Buffer): { name: string; data: Buffer }[] {
   const out: { name: string; data: Buffer }[] = [];
   let pos = 0;
+  let paxPath: string | null = null;
   while (pos + 512 <= tar.length) {
     const h = tar.subarray(pos, pos + 512);
     if (h.every((b) => b === 0)) break;
@@ -105,11 +130,19 @@ function tarUnpack(tar: Buffer): { name: string; data: Buffer }[] {
     if (stored !== sum) throw new BackupError('the archive is damaged (bad tar header)');
     const base = cstr(h, 0, 100);
     const prefix = cstr(h, 345, 155);
-    const name = prefix ? `${prefix}/${base}` : base;
+    let name = prefix ? `${prefix}/${base}` : base;
     const type = String.fromCharCode(h[156] || 48);
     const size = parseInt(cstr(h, 124, 12).trim() || '0', 8);
     pos += 512;
+    if (type === 'x') {
+      if (pos + size > tar.length) throw new BackupError('the archive is damaged (cut short)');
+      const m = /(?:^|\n)\d+ path=([^\n]*)\n/.exec(tar.subarray(pos, pos + size).toString('utf8'));
+      paxPath = m ? m[1] : null;
+      pos += Math.ceil(size / 512) * 512;
+      continue;
+    }
     if (type === '5') continue;
+    if (paxPath !== null && type === '0') { name = paxPath; paxPath = null; }
     if (type !== '0') throw new BackupError(`the archive holds an entry that is not a plain file: ${name}`);
     if (pos + size > tar.length) throw new BackupError('the archive is damaged (cut short)');
     out.push({ name, data: Buffer.from(tar.subarray(pos, pos + size)) });

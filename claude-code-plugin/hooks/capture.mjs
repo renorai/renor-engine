@@ -28,6 +28,8 @@ export const CAPTURE_HEADER = 'Optional, from Renor: if the last few messages ho
 /** The job a detached child posts. Passed in its environment, never on its command line (a key in argv is visible to every local user). */
 const JOB_ENV = 'RENOR_CAPTURE_POST_JOB';
 const MAX_DELTA_SCANNED_LINES = 1000;
+/** The hosted gateway, used when RENOR_MCP_URL is unset, as in the other hooks (observe.mjs, session-start.mjs). */
+const DEFAULT_GATEWAY_URL = 'https://mcp.renor.cloud/mcp';
 
 const hash = id => crypto.createHash('sha256').update(String(id)).digest();
 export function chooseMode(configured, sessionId) {
@@ -172,9 +174,14 @@ function decide({ env, file, s, base, mode, typed, end, readSince, scan, client 
     return { reason: CAPTURE_HEADER };
   }
   writeState(file, s);
+  if (!env.RENOR_CONNECT_TOKEN) {
+    // No key (an OAuth-only install): a post would carry an empty bearer and only earn a 401, so nothing is sent.
+    appendCaptureLog(env, { ...base, turn_index: s.turns, delta_chars: d.delta_chars, redactions: d.redactions, action: 'skipped', reason: 'no_key', offered_items: 0, saved_items: 0, pending_rules: 0, ms: 0, status: 0 });
+    return { reason: '' };
+  }
   const payload = { session: base.session, turn_index: s.turns, messages: d.messages, client };
   const meta = { ...base, turn_index: s.turns, delta_chars: d.delta_chars, redactions: d.redactions };
-  const job = { payload, meta, env: { HOME: env.HOME, RENOR_CAPTURE_LOG: env.RENOR_CAPTURE_LOG, RENOR_MCP_URL: env.RENOR_MCP_URL, RENOR_CONNECT_TOKEN: env.RENOR_CONNECT_TOKEN } };
+  const job = { payload, meta, env: { HOME: env.HOME, RENOR_CAPTURE_LOG: env.RENOR_CAPTURE_LOG, RENOR_MCP_URL: env.RENOR_MCP_URL || DEFAULT_GATEWAY_URL, RENOR_CONNECT_TOKEN: env.RENOR_CONNECT_TOKEN } };
   return { reason: '', job };
 }
 
@@ -209,7 +216,8 @@ export async function post(job) {
     else reason = 'http';
   } catch { /* origin refused or URL unparseable: nothing was sent */ }
   const counts = reason === 'ok' ? { saved_items: Number(reply.saved) || 0, pending_rules: Number(reply.pending_rules) || 0 } : { saved_items: 0, pending_rules: 0 };
-  appendCaptureLog(job.env, { ...job.meta, action: 'posted', reason, offered_items: 0, ...counts, ms: Date.now() - started, status, in_tokens: null, out_tokens: null, usd_est: null });
+  // A job refused before any request (no usable address) was not sent: it is logged as skipped, never as posted.
+  appendCaptureLog(job.env, { ...job.meta, action: reason === 'origin' ? 'skipped' : 'posted', reason, offered_items: 0, ...counts, ms: Date.now() - started, status, in_tokens: null, out_tokens: null, usd_est: null });
 }
 
 if (process.env[JOB_ENV]) {

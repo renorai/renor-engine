@@ -34,7 +34,7 @@ Auth is OAuth. Cursor prompts for Renor sign-in when the plugin connects; there 
 `renor-memory` tells the agent when to use Renor without being asked:
 
 - **Recall** with `get_context` when starting substantive work, before deciding something an earlier session may have settled, before reviewing another agent's work, and whenever you refer to something not in the conversation.
-- **Save** with `remember` the decisions, root causes, corrections and preferences that should survive the session, with their reason. Status and progress logs are not saved, and credentials never are.
+- **Save** with `remember` the decisions, root causes, corrections, preferences and facts you state that should survive the session, with their reason. Status and progress logs are not saved, and credentials never are.
 
 ## What agents can do
 

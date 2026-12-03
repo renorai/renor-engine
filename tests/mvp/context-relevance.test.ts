@@ -752,9 +752,17 @@ describe('retrieval probe', () => {
 });
 
 describe('guidance', () => {
-  it('tells agents to treat a flagged result as no memory, but not to discard a clear answer', () => {
+  it('tells agents not to present a flagged result as an answer, but not to discard a clear answer', () => {
     expect(CONTEXT_RELEVANCE_GUIDANCE).toContain('relevance.relevant === false');
-    expect(CONTEXT_RELEVANCE_GUIDANCE).toMatch(/unless one clearly answers it/);
-    expect(CONTEXT_RELEVANCE_GUIDANCE).toMatch(/ask the user/);
+    expect(CONTEXT_RELEVANCE_GUIDANCE).toMatch(/do not present them as an answer unless one clearly answers it/);
+  });
+
+  // Issue #2539: with a memory tool connected, agents read "say you have no memory of it and ask the user" as "stop here".
+  it('does not tell agents to stop at Renor: it names their other sources, and saving what turns up there', () => {
+    expect(CONTEXT_RELEVANCE_GUIDANCE).not.toMatch(/ask the user/i);
+    expect(CONTEXT_RELEVANCE_GUIDANCE).not.toMatch(/no memory of it/i);
+    expect(CONTEXT_RELEVANCE_GUIDANCE).toContain('Renor not having it does not mean it was never said');
+    expect(CONTEXT_RELEVANCE_GUIDANCE).toContain('look in your other sources (this conversation, earlier chats or threads, files) before you say you do not know');
+    expect(CONTEXT_RELEVANCE_GUIDANCE).toMatch(/when you find it in something the user said, save it\.$/);
   });
 });

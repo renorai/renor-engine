@@ -7,10 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 1.5.3 - 2026-12-02
+
 ### Changed
 
 - `remember` now retires the one current fact a plain-words correction names ("Actually, the Fjord database is now Postgres"); the reply adds `factRetired` and `restore_memory` brings the fact back. On by default, `RENOR_MEMORY_FEEDBACK=0` switches it off (#2304).
 - The Dreamer no longer lets a value saved in `global` replace a fact in a project scope: scope is the isolation boundary, so global and project facts coexist. It also treats a completed move or change as an update (#2384).
+- Agents are now told to save the facts the user states that should outlive the chat (the specific value: a name, a port, a date), beside decisions, root causes and corrections: in the server instructions, the stdio instructions, the empty-workspace note, the `RENOR_SAVE_MOMENT` texts and the renor-memory skill. When `get_context` reports `relevance.relevant: false`, and when Renor is empty, agents are told to look in their other sources (this conversation, earlier chats, files) before saying they do not know, instead of "say you have no memory of it and ask the user". A directory connection (claude.ai, chatgpt.com) reads the same text as before (#2539).
+- The same guidance now reaches hosts that pass no server instructions to the model: the default descriptions of `get_context` and `search_text` end with one sentence ("Not finding it here does not mean it was never said: check your other sources ... before you say you do not know."), and a read that returns nothing in a workspace that is not empty (`get_context` with a query, `search_text`, `search_memory`) carries a `notice` saying the same and asking for a save when the answer turns up. On by default; `RENOR_OTHER_SOURCES_NOTE=0` restores the former descriptions and replies byte for byte. A directory connection (claude.ai, chatgpt.com) is listed and answered as before (#2539).
 
 ### Removed
 
@@ -18,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Updated the bundled `cross-spawn` to 7.1.1 to address CVE-2026-137199 / GHSA-ghv9-86vm-4v8m on Windows.
 - `renor/observe` and `renor-engine observe` now answer `ok: false` when the database fails while storing an observation (disk full, locked, closed) and write one `observation_store_failed` log line; before, a dropped observation answered `ok: true, stored: false` like a deliberate refusal. Refusals (switch off, invalid event, secret, invalid retention) are unchanged (#2523).
 
 ## 1.5.2 - 2026-11-26
